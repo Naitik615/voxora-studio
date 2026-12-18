@@ -51,8 +51,9 @@ function App() {
   return (
     <>
       <header>
-        <div className="logo">
-          voxora<span>✳</span>
+        <div className="brand" onClick={() => setTab('dashboard')}>
+          <img src="/voxora-logo.jpg" alt="Voxora logo" className="brand-img" />
+          <span>voxora</span>
         </div>
         {me && (
           <>
@@ -93,28 +94,91 @@ function App() {
           />
         ) : tab === 'dashboard' ? (
           <div>
-            <p className="eyebrow">Dashboard</p>
-            <h1>Welcome back</h1>
-            <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
-              <div className="card">
-                <h3>Products</h3>
-                <p>{products.length} total ({products.filter((p) => p.confirmed).length} confirmed)</p>
-                <button className="secondary" onClick={() => setTab('products')}>
-                  Manage Products
-                </button>
+            <section className="hero-banner">
+              <div>
+                <p className="eyebrow" style={{ color: '#e0a978' }}>Studio Command Center</p>
+                <h1>Build accurate product ads</h1>
+                <p>Capture your product in 360°, lock its real 3D geometry, direct the storyboard with AI, and render commercial footage.</p>
               </div>
-              <div className="card">
-                <h3>Projects</h3>
-                <p>{projects.length} total</p>
-                <button className="secondary" onClick={() => setTab('projects')}>
+              <div className="hero-actions">
+                <button className="btn-gold" onClick={() => setTab('products')}>
+                  + New Product Scan
+                </button>
+                <button className="btn-glass" onClick={() => setTab('projects')}>
                   Open Projects
                 </button>
               </div>
-              <div className="card">
-                <h3>Orders</h3>
-                <p>{projects.filter((p) => p.order_state !== 'none').length} active / completed</p>
+            </section>
+
+            <section className="stats-grid">
+              <div className="stat-card">
+                <span className="eyebrow">Products</span>
+                <div className="stat-value">{products.length}</div>
+                <p style={{ margin: 0 }}>{products.filter((p) => p.confirmed).length} confirmed for studio use</p>
               </div>
-            </div>
+              <div className="stat-card">
+                <span className="eyebrow">Projects</span>
+                <div className="stat-value">{projects.length}</div>
+                <p style={{ margin: 0 }}>{projects.filter((p) => p.product_verified).length} product-verified</p>
+              </div>
+              <div className="stat-card">
+                <span className="eyebrow">Orders & Renders</span>
+                <div className="stat-value">{projects.filter((p) => p.order_state !== 'none').length}</div>
+                <p style={{ margin: 0 }}>{projects.filter((p) => p.order_state === 'paid').length} delivered clean videos</p>
+              </div>
+            </section>
+
+            <section className="workflow-grid">
+              <div className="step-card">
+                <div className="step-num">1</div>
+                <h3>Capture & Confirm 3D</h3>
+                <p style={{ margin: 0 }}>Scan your product with the Level 2 guided phone camera, build its 3D model, and confirm details.</p>
+              </div>
+              <div className="step-card">
+                <div className="step-num">2</div>
+                <h3>100% Storyboard Studio</h3>
+                <p style={{ margin: 0 }}>Chat with Voxora AI until direction reaches 100%, then preview your looped pixel storyboard.</p>
+              </div>
+              <div className="step-card">
+                <div className="step-num">3</div>
+                <h3>Preview & Deliver</h3>
+                <p style={{ margin: 0 }}>Lock your dynamic quote, review the watermarked render, and unlock the clean final video.</p>
+              </div>
+            </section>
+
+            {projects.length > 0 && (
+              <section className="card">
+                <h2>Recent Projects</h2>
+                {projects.slice(0, 4).map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '12px 0',
+                      borderTop: '1px solid var(--border)',
+                    }}
+                  >
+                    <div>
+                      <strong>{p.name}</strong>
+                      <div className="hint" style={{ marginTop: 2 }}>
+                        {p.product_name || 'No product imported'} · {p.status.replaceAll('_', ' ')} · Order: {p.order_state}
+                      </div>
+                    </div>
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        setActiveProject(p);
+                        setTab('studio');
+                      }}
+                    >
+                      Open Studio →
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
           </div>
         ) : tab === 'products' ? (
           <ProductsView products={products} onRefresh={refresh} onOpenCapture={(tok) => setCaptureToken(tok)} />

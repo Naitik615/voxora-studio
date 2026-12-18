@@ -25,26 +25,27 @@ export function AuthView({ onAuth }: { onAuth: (me: Me) => void }) {
   }
 
   return (
-    <div className="auth card">
-      <p className="eyebrow">Welcome to Voxora</p>
-      <h1>{loginMode ? 'Sign in' : 'Create account'}</h1>
-      <p>Your products, 3D models, storyboards, and ad renders live here.</p>
+    <div className="auth-wrap card">
+      <img src="/voxora-logo.jpg" alt="Voxora" className="auth-logo" />
+      <p className="eyebrow">AI Product Ad Studio</p>
+      <h1>{loginMode ? 'Sign in to Voxora' : 'Create your studio'}</h1>
+      <p>Turn real product scans into truth-grounded 3D models and commercial ad videos.</p>
       <form onSubmit={submit}>
         <label>
-          Email
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          Work Email
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@brand.com" required />
         </label>
         <label>
           Password
-          <input type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <input type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Minimum 8 characters" required />
         </label>
-        {error && <p style={{ color: '#c62828' }}>{error}</p>}
-        <button className="primary" disabled={busy}>
-          {loginMode ? 'Sign in' : 'Create account'}
+        {error && <p style={{ color: '#dc2626', fontSize: 13 }}>{error}</p>}
+        <button className="primary" style={{ width: '100%' }} disabled={busy}>
+          {busy ? 'Please wait…' : loginMode ? 'Sign in' : 'Create account'}
         </button>
       </form>
-      <button className="text-btn" onClick={() => setLoginMode(!loginMode)} style={{ marginTop: 10 }}>
-        {loginMode ? 'New here? Create account' : 'Already registered? Sign in'}
+      <button className="text-btn" onClick={() => setLoginMode(!loginMode)} style={{ marginTop: 12 }}>
+        {loginMode ? 'New to Voxora? Create an account' : 'Already have an account? Sign in'}
       </button>
     </div>
   );
