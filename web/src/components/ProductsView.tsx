@@ -1,0 +1,296 @@
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { api, apiUrl, jsonReq } from '../api';
+import type { JobStatus, Photo, Product, ProductProfile } from '../types';
+import { ModelViewer } from './ModelViewer';
+
+function ProductCard({
+  product,
+  onRefresh,
+  onOpenCapture,
+}: {
+  product: Product;
+  onRefresh: () => Promise<void>;
+  onOpenCapture: (token: string) => void;
+}) {
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [angle, setAngle] = useState('front');
+  const [profile, setProfile] = useState<ProductProfile | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [captureLink, setCaptureLink] = useState('');
+  const [editPrompt, setEditPrompt] = useState('');
+  const [modelJob, setModelJob] = useState<JobStatus>({ state: product.status === 'model_ready' || product.confirmed ? 'done' : 'none' });
+  const [modelVersion, setModelVersion] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  async function loadDetails() {
+    const p = await api<Photo[]>(`/products/${product.id}/photos`).catch(() => []);
+    setPhotos(p);
+    const prof = await api<ProductProfile>(`/products/${product.id}/profile`).catch(() => null);
+    setProfile(prof);
+  }
+
+  useEffect(() => {
+    loadDetails();
+  }, [product.id]);
+
+  useEffect(() => {
+    if (!['queued', 'running'].includes(modelJob.state)) return;
+    const t = setInterval(async () => {
+      const st = await api<JobStatus>(`/products/${product.id}/model/status`).catch(() => null);
+      if (st) {
+        setModelJob(st);
+        if (st.state === 'done') {
+          setModelVersion((v) => v + 1);
+          await onRefresh();
+        }
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [modelJob.state, product.id]);
+
+  async function uploadFiles(files: FileList | null) {
+    if (!files) return;
+    setBusy(true);
+    try {
+      for (const file of Array.from(files)) {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('angle', angle);
+        await api(`/products/${product.id}/photos`, { method: 'POST', body: form });
+      }
+      await loadDetails();
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startPhoneCapture() {
+    const res = await api<{ token: string; capture_path: string }>(`/products/${product.id}/capture-session`, { method: 'POST' });
+    const fullUrl = `${window.location.origin}${res.capture_path}`;
+    setCaptureLink(fullUrl);
+    setQrDataUrl(await QRCode.toDataURL(fullUrl, { width: 150, margin: 1 }));
+    // If already on mobile, allow 1-tap direct launch
+    if (/Mobi|Android|iPhone/i.test(navigator.userAgent)) {
+      onOpenCapture(res.token);
+    }
+  }
+
+  async function analyze() {
+    setBusy(true);
+    setMsg('');
+    try {
+      setProfile(await api<ProductProfile>(`/products/${product.id}/analyze`, { method: 'POST' }));
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Analysis failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function buildModel() {
+    setBusy(true);
+    setMsg('');
+    try {
+      const res = await api<JobStatus>(`/products/${product.id}/model`, { method: 'POST' });
+      setModelJob(res);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Model build failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyAiEdit() {
+    if (!editPrompt.trim()) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      await api(`/products/${product.id}/model/edit`, jsonReq({ instruction: editPrompt }));
+      setEditPrompt('');
+      setModelVersion((v) => v + 1);
+      setMsg('3D model updated.');
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Edit failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmProduct() {
+    await api(`/products/${product.id}/confirm`, { method: 'POST' });
+    await onRefresh();
+    setMsg('Product confirmed and saved!');
+  }
+
+  async function deleteProduct() {
+    if (!window.confirm(`Delete "${product.name}"?`)) return;
+    await api(`/products/${product.id}`, { method: 'DELETE' });
+    await onRefresh();
+  }
+
+  return (
+    <div className="card">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <h3>{product.name}</h3>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <span className="tier-pill">{product.confirmed ? 'Confirmed' : product.status.replaceAll('_', ' ')}</span>
+          <button className="text-btn" onClick={deleteProduct} title="Delete product">
+            Delete
+          </button>
+        </div>
+      </div>
+      <p>{product.description}</p>
+      <small className="hint">{photos.length} photos captured</small>
+
+      <div className="controls">
+        <select value={angle} onChange={(e) => setAngle(e.target.value)}>
+          <option value="front">front</option>
+          <option value="back">back</option>
+          <option value="left">left</option>
+          <option value="right">right</option>
+          <option value="top">top</option>
+          <option value="other">other</option>
+        </select>
+        <label className="upload">
+          + Upload Photo
+          <input type="file" accept="image/jpeg,image/png" multiple onChange={(e) => uploadFiles(e.target.files)} />
+        </label>
+        <button className="secondary" onClick={startPhoneCapture}>
+          Guided Live Camera (QR)
+        </button>
+      </div>
+
+      {qrDataUrl && (
+        <div className="qr-box">
+          <img src={qrDataUrl} alt="Scan with phone camera" />
+          <div>
+            <strong>Scan on phone for Level 2 360° Capture</strong>
+            <p style={{ fontSize: 12, margin: '4px 0' }}>{captureLink}</p>
+            <button className="secondary" onClick={() => onOpenCapture(captureLink.split('/capture/')[1])}>
+              Open Camera Here
+            </button>
+          </div>
+        </div>
+      )}
+
+      {photos.length > 0 && (
+        <div className="photos">
+          {photos.map((p) => (
+            <div className="photo-item" key={p.id}>
+              <img src={apiUrl(`/products/${product.id}/photos/${p.id}`)} alt={p.angle} />
+              <small className="hint" style={{ textAlign: 'center' }}>
+                {p.angle}
+              </small>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="controls">
+        <button className="secondary" disabled={busy || photos.length === 0} onClick={analyze}>
+          Analyze with AI
+        </button>
+        <button className="primary" disabled={busy || photos.length < 2 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
+          {['queued', 'running'].includes(modelJob.state) ? 'Building 3D…' : 'Build 3D Model'}
+        </button>
+      </div>
+
+      {modelJob.state === 'failed' && <p style={{ color: '#c62828' }}>{modelJob.error}</p>}
+
+      {profile && (
+        <div className="profile">
+          <strong>Grounded AI Profile</strong>
+          <p>Shape: {profile.shape}</p>
+          <p>Colours: {profile.colors}</p>
+          <p>Materials: {profile.materials}</p>
+          <p>Label: {profile.label_text}</p>
+          <p>Uncertain: {profile.uncertain_details}</p>
+        </div>
+      )}
+
+      {(modelJob.state === 'done' || product.status === 'model_ready' || product.confirmed) && (
+        <div>
+          <ModelViewer productId={product.id} refreshKey={modelVersion} />
+          <div className="controls">
+            <input
+              value={editPrompt}
+              onChange={(e) => setEditPrompt(e.target.value)}
+              placeholder="Ask AI for small 3D fix (e.g. make it slimmer or taller)..."
+              style={{ flex: 1, marginTop: 0 }}
+            />
+            <button className="secondary" disabled={busy || !editPrompt.trim()} onClick={applyAiEdit}>
+              AI Fix
+            </button>
+            {!product.confirmed && (
+              <button className="primary" onClick={confirmProduct}>
+                Confirm & Save
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {msg && <small className="hint">{msg}</small>}
+    </div>
+  );
+}
+
+export function ProductsView({
+  products,
+  onRefresh,
+  onOpenCapture,
+}: {
+  products: Product[];
+  onRefresh: () => Promise<void>;
+  onOpenCapture: (token: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function create() {
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      await api('/products', jsonReq({ name, description }));
+      setName('');
+      setDescription('');
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid">
+      <section className="card">
+        <h2>New Product</h2>
+        <label>
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Amber Botanical Shampoo" />
+        </label>
+        <label>
+          Product Details
+          <textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Shape, materials, label text, and details that must stay accurate"
+          />
+        </label>
+        <button className="primary" disabled={busy || !name.trim()} onClick={create}>
+          Save Product
+        </button>
+      </section>
+      <section>
+        <h2>Saved Products</h2>
+        {products.length ? (
+          products.map((p) => <ProductCard key={p.id} product={p} onRefresh={onRefresh} onOpenCapture={onOpenCapture} />)
+        ) : (
+          <p>No products yet.</p>
+        )}
+      </section>
+    </div>
+  );
+}

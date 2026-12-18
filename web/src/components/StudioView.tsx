@@ -1,0 +1,377 @@
+import React, { useEffect, useState } from 'react';
+import { api, apiUrl, jsonReq } from '../api';
+import type { JobStatus, Me, Order, Product, Project, StoryState } from '../types';
+import { ModelViewer } from './ModelViewer';
+
+export function StudioView({
+  me,
+  project,
+  products,
+  onBack,
+  onRefreshProjects,
+}: {
+  me: Me;
+  project: Project;
+  products: Product[];
+  onBack: () => void;
+  onRefreshProjects: () => Promise<void>;
+}) {
+  const [selectedProd, setSelectedProd] = useState(project.product_id || '');
+  const [verified, setVerified] = useState(project.product_verified);
+  const [story, setStory] = useState<StoryState | null>(null);
+  const [videoType, setVideoType] = useState('');
+  const [duration, setDuration] = useState(15);
+  const [theme, setTheme] = useState('');
+  const [audience, setAudience] = useState('');
+  const [goal, setGoal] = useState('');
+  const [chatMsg, setChatMsg] = useState('');
+  const [pixelJob, setPixelJob] = useState<JobStatus>({ state: 'none' });
+  const [pixelVersion, setPixelVersion] = useState(0);
+  const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  async function loadStudio() {
+    const o = await api<Order>(`/projects/${project.id}/order`);
+    setOrder(o);
+    if (verified) {
+      const s = await api<StoryState>(`/projects/${project.id}/story`).catch(() => null);
+      if (s) {
+        setStory(s);
+        setVideoType(s.brief.video_type);
+        setDuration(s.brief.duration_seconds || 15);
+        setTheme(s.brief.theme);
+        setAudience(s.brief.audience);
+        setGoal(s.brief.goal);
+      }
+      const px = await api<JobStatus>(`/projects/${project.id}/pixel-preview/status`).catch(() => ({ state: 'none' }));
+      setPixelJob(px);
+    }
+  }
+
+  useEffect(() => {
+    loadStudio();
+  }, [project.id, verified]);
+
+  useEffect(() => {
+    if (!['queued', 'running'].includes(pixelJob.state)) return;
+    const t = setInterval(async () => {
+      const st = await api<JobStatus>(`/projects/${project.id}/pixel-preview/status`).catch(() => null);
+      if (st) {
+        setPixelJob(st);
+        if (st.state === 'done') setPixelVersion((v) => v + 1);
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [pixelJob.state, project.id]);
+
+  useEffect(() => {
+    if (!['queued', 'rendering'].includes(order.state)) return;
+    const t = setInterval(() => {
+      api<Order>(`/projects/${project.id}/order`).then(setOrder).catch(() => {});
+    }, 2000);
+    return () => clearInterval(t);
+  }, [order.state, project.id]);
+
+  async function importAndVerify() {
+    if (!selectedProd) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await api(`/projects/${project.id}/product`, jsonReq({ product_id: selectedProd }, 'PUT'));
+      await api(`/projects/${project.id}/verify-product`, { method: 'POST' });
+      setVerified(true);
+      await onRefreshProjects();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Verification failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveBrief() {
+    setBusy(true);
+    try {
+      await api(`/projects/${project.id}/brief`, jsonReq({ video_type: videoType, duration_seconds: duration, theme, audience, goal }, 'PUT'));
+      await loadStudio();
+      setNotice('Brief saved.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendChat() {
+    if (!chatMsg.trim()) return;
+    setBusy(true);
+    try {
+      await api(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg }));
+      setChatMsg('');
+      await loadStudio();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateStoryboard() {
+    setBusy(true);
+    try {
+      await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
+      await loadStudio();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not generate storyboard');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyPixelChanges() {
+    setBusy(true);
+    try {
+      const res = await api<JobStatus>(`/projects/${project.id}/pixel-preview`, { method: 'POST' });
+      setPixelJob(res);
+      if (res.state === 'done') setPixelVersion((v) => v + 1);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function orderAction(path: string) {
+    setBusy(true);
+    setNotice('');
+    try {
+      await api(`/projects/${project.id}/${path}`, { method: 'POST' });
+      setOrder(await api<Order>(`/projects/${project.id}/order`));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Order action failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function payLive() {
+    setBusy(true);
+    setNotice('');
+    try {
+      const checkout = await api<{ key: string; order_id: string; amount: number; currency: string }>(
+        `/projects/${project.id}/checkout`,
+        { method: 'POST' },
+      );
+      if (!document.querySelector('script[data-razorpay]')) {
+        await new Promise<void>((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          s.dataset.razorpay = '1';
+          s.onload = () => resolve();
+          s.onerror = () => reject(new Error('Could not load Razorpay checkout.'));
+          document.head.appendChild(s);
+        });
+      }
+      const Razorpay = (window as unknown as { Razorpay: new (opts: unknown) => { open: () => void } }).Razorpay;
+      new Razorpay({
+        key: checkout.key,
+        order_id: checkout.order_id,
+        amount: checkout.amount,
+        currency: checkout.currency,
+        name: 'Voxora',
+        description: project.name,
+        handler: async (proof: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+          try {
+            await api(`/projects/${project.id}/verify-payment`, jsonReq(proof));
+            setOrder(await api<Order>(`/projects/${project.id}/order`));
+          } catch (err) {
+            setNotice(err instanceof Error ? err.message : 'Payment verification failed');
+          }
+        },
+      }).open();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not start Razorpay checkout');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeProdId = selectedProd || project.product_id;
+
+  return (
+    <div>
+      <button className="text-btn" onClick={onBack}>
+        ← Back to Projects
+      </button>
+      <div className="card">
+        <h2>{project.name} — Product Verification</h2>
+        <div className="controls">
+          <select value={selectedProd} onChange={(e) => setSelectedProd(e.target.value)} style={{ flex: 1 }}>
+            <option value="">Select a saved product...</option>
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} {p.confirmed ? '(Confirmed)' : ''}
+              </option>
+            ))}
+          </select>
+          <button className="primary" disabled={busy || !selectedProd} onClick={importAndVerify}>
+            {verified ? 'Re-verify Product' : 'Verify Product & Unlock Studio'}
+          </button>
+        </div>
+        {activeProdId && <ModelViewer productId={activeProdId} dots />}
+      </div>
+
+      {verified && story && (
+        <div className="studio-grid">
+          <section className="card">
+            <h2>Storyboard Studio</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+              <span>AI Understanding</span>
+              <strong>{story.brief.understanding_pct}%</strong>
+            </div>
+            <div className="progress-wrap">
+              <div className="progress-bar" style={{ width: `${story.brief.understanding_pct}%` }} />
+            </div>
+
+            <label>
+              Video Type
+              <input value={videoType} onChange={(e) => setVideoType(e.target.value)} placeholder="Instagram reel, studio shoot..." />
+            </label>
+            <label>
+              Duration (seconds)
+              <input type="number" min={5} max={180} value={duration} onChange={(e) => setDuration(Number(e.target.value))} />
+            </label>
+            <label>
+              Theme
+              <input value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Luxury, energetic, minimal..." />
+            </label>
+            <label>
+              Target Audience
+              <input value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Skincare buyers, athletes..." />
+            </label>
+            <label>
+              Goal
+              <textarea value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should viewers feel or do?" />
+            </label>
+            <button className="secondary" disabled={busy} onClick={saveBrief}>
+              Save Brief
+            </button>
+
+            <h3 style={{ marginTop: 18 }}>Creative Director Chat</h3>
+            <div className="messages">
+              {story.messages.map((m, i) => (
+                <div key={i} className={`message ${m.role}`}>
+                  <strong>{m.role === 'user' ? 'You' : 'Voxora AI'}</strong>
+                  <p>{m.content}</p>
+                </div>
+              ))}
+            </div>
+            <textarea value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Describe shots, mood, or answer AI's question..." />
+            <div className="controls">
+              <button className="secondary" disabled={busy || !chatMsg.trim()} onClick={sendChat}>
+                Send
+              </button>
+              <button className="primary" disabled={busy || (!story.messages.length && story.brief.understanding_pct < 100)} onClick={generateStoryboard}>
+                Generate Storyboard
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>Full Section — Pixel Preview & Billing</h2>
+            {!story.storyboard ? (
+              <p>Complete the creative conversation to unlock your custom storyboard, pixel preview, and live bill.</p>
+            ) : (
+              <>
+                <p>{story.storyboard.summary}</p>
+                {story.storyboard.scenes.map((s, i) => (
+                  <div className="scene" key={i}>
+                    <strong>
+                      {i + 1}. {s.title} · {s.seconds}s
+                    </strong>
+                    <p>{s.visual}</p>
+                    <small className="hint">
+                      Camera: {s.camera} · Angle: {s.product_angle}
+                    </small>
+                  </div>
+                ))}
+
+                <div className="controls">
+                  <button className="primary" disabled={busy || ['queued', 'running'].includes(pixelJob.state)} onClick={applyPixelChanges}>
+                    {['queued', 'running'].includes(pixelJob.state)
+                      ? 'Rendering Pixel Preview…'
+                      : `Apply Changes (${me.tier === 'premium' ? 'Colored' : 'B&W'} Pixel Preview)`}
+                  </button>
+                </div>
+
+                {pixelJob.state === 'done' && (
+                  <video className="video-box" controls loop autoPlay muted src={`${apiUrl(`/projects/${project.id}/pixel-preview/video`)}?v=${pixelVersion}`} />
+                )}
+
+                <div className="bill-box">
+                  <strong>Live Estimated Bill</strong>
+                  <p style={{ margin: '6px 0 0' }}>
+                    ₹{story.quote.amount_inr} ({story.quote.seconds}s · {story.quote.scene_count} scenes · {story.quote.test_mode ? 'Test Mode' : 'Production'})
+                  </p>
+                </div>
+
+                <h3>Finalize & Result</h3>
+                {order.state === 'none' && (
+                  <button className="primary" disabled={busy} onClick={() => orderAction('finalize')}>
+                    Finalize & Lock Quote
+                  </button>
+                )}
+                {order.state === 'quoted' && (
+                  <div className="controls">
+                    <span>Locked Quote: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</span>
+                    <button className="primary" disabled={busy} onClick={() => orderAction('submit')}>
+                      Confirm Cost & Generate Video
+                    </button>
+                  </div>
+                )}
+                {['queued', 'rendering'].includes(order.state) && <p>Generating video… You will be notified when ready.</p>}
+                {order.state === 'failed' && (
+                  <div>
+                    <p style={{ color: '#c62828' }}>{order.issue}</p>
+                    <button className="secondary" onClick={() => orderAction('finalize')}>
+                      Retry Quote
+                    </button>
+                  </div>
+                )}
+                {['review', 'awaiting_payment', 'paid'].includes(order.state) && (
+                  <div>
+                    <video className="video-box" controls src={apiUrl(`/projects/${project.id}/preview`)} />
+                    {order.state === 'review' && (
+                      <button className="primary" style={{ marginTop: 10 }} onClick={() => orderAction('accept')}>
+                        Accept Watermarked Preview
+                      </button>
+                    )}
+                  </div>
+                )}
+                {order.state === 'awaiting_payment' && (
+                  <div className="controls">
+                    <strong>Amount Due: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</strong>
+                    {order.test_mode ? (
+                      <button className="primary" onClick={() => orderAction('test-pay')}>
+                        Simulate Payment (Test Mode)
+                      </button>
+                    ) : (
+                      <button className="primary" disabled={busy} onClick={payLive}>
+                        Pay Securely with Razorpay
+                      </button>
+                    )}
+                  </div>
+                )}
+                {order.state === 'paid' && (
+                  <a className="primary download-btn" href={apiUrl(`/projects/${project.id}/final`)}>
+                    Download Clean Final Video
+                  </a>
+                )}
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {notice && (
+        <div className="notice" role="status">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}

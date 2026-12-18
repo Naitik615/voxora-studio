@@ -1,0 +1,269 @@
+"""Storyboard Studio APIs: brief, 100% understanding chat, storyboard, pixel preview, and dynamic billing."""
+from __future__ import annotations
+
+import hashlib
+import json
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
+
+from gateway.auth.router import current_user
+from gateway.core import jobs, storage
+from gateway.core.config import int_setting, setting, test_mode
+from gateway.core.db import db
+from gateway.projects.router import require_project
+
+router = APIRouter(prefix="/api", tags=["studio"])
+
+
+class BriefIn(BaseModel):
+    video_type: str = Field(default="", max_length=120)
+    duration_seconds: int = Field(default=15, ge=5, le=180)
+    theme: str = Field(default="", max_length=250)
+    audience: str = Field(default="", max_length=250)
+    goal: str = Field(default="", max_length=2000)
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class StoryboardIn(BaseModel):
+    summary: str = Field(default="", max_length=1200)
+    scenes: list[dict] = Field(min_length=1, max_length=12)
+
+
+def compute_storyboard_hash(board: dict) -> str:
+    canonical = json.dumps(board, sort_keys=True, ensure_ascii=False).encode()
+    return hashlib.sha256(canonical).hexdigest()[:16]
+
+
+def compute_quote(board: dict | None, duration_fallback: int = 15, quality: str = "standard") -> dict:
+    scenes = (board or {}).get("scenes") or []
+    secs = sum(max(1, min(30, int(float(s.get("seconds", 3))))) for s in scenes) if scenes else duration_fallback
+    if test_mode():
+        base = int_setting("VOXORA_TEST_BASE_INR", 49)
+        per_sec = int_setting("VOXORA_TEST_PER_SECOND_INR", 5)
+    else:
+        base = int_setting("VOXORA_BASE_PRICE_INR", 299)
+        per_sec = int_setting("VOXORA_PER_SECOND_INR", 25)
+    scene_count = max(1, len(scenes))
+    complexity_inr = max(0, scene_count - 3) * 15
+    hq_multiplier = 1.4 if quality == "high" else 1.0
+    total_inr = round((base + per_sec * secs + complexity_inr) * hq_multiplier)
+    return {
+        "amount_paise": int(total_inr * 100),
+        "amount_inr": total_inr,
+        "currency": "INR",
+        "seconds": secs,
+        "scene_count": scene_count,
+        "test_mode": test_mode(),
+    }
+
+
+def _story_context(pid: UUID, uid: UUID) -> tuple[dict, dict, list[dict], bool]:
+    with db() as c:
+        row = c.execute(
+            """SELECT p.product_id, p.product_verified,
+                      b.video_type, b.duration_seconds, b.theme, b.audience, b.goal,
+                      b.slots, b.understanding_pct, pp.details
+               FROM voxora_v2.projects p
+               LEFT JOIN voxora_v2.briefs b ON b.project_id=p.id
+               LEFT JOIN voxora_v2.product_profiles pp ON pp.product_id=p.product_id
+               WHERE p.id=%s AND p.user_id=%s""",
+            (pid, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Project not found.")
+        if not row[0]:
+            raise HTTPException(409, "Import a product into this project first.")
+        if not row[1]:
+            raise HTTPException(409, "Verify the imported product on the canvas first.")
+        history = [
+            {"role": r[0], "content": r[1]}
+            for r in c.execute(
+                "SELECT role, content FROM voxora_v2.story_messages WHERE project_id=%s ORDER BY id",
+                (pid,),
+            ).fetchall()
+        ]
+    profile = row[9] or {}
+    brief = {
+        "video_type": row[2] or "",
+        "duration_seconds": row[3] or 15,
+        "theme": row[4] or "",
+        "audience": row[5] or "",
+        "goal": row[6] or "",
+        "slots": row[7] or {},
+        "understanding_pct": row[8] or 0,
+    }
+    return profile, brief, history, bool(row[9])
+
+
+@router.put("/projects/{pid}/brief")
+def save_brief(pid: UUID, body: BriefIn, uid: UUID = Depends(current_user)):
+    from engines.storyboard_chat.engine import compute_understanding
+
+    with db() as c:
+        require_project(c, pid, uid)
+        slots, pct = compute_understanding(body.model_dump(), {})
+        c.execute(
+            """INSERT INTO voxora_v2.briefs
+               (project_id, video_type, duration_seconds, theme, audience, goal, slots, understanding_pct)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (project_id) DO UPDATE
+               SET video_type=excluded.video_type, duration_seconds=excluded.duration_seconds,
+                   theme=excluded.theme, audience=excluded.audience, goal=excluded.goal,
+                   slots=excluded.slots, understanding_pct=GREATEST(voxora_v2.briefs.understanding_pct, excluded.understanding_pct),
+                   updated_at=now()""",
+            (pid, body.video_type, body.duration_seconds, body.theme, body.audience, body.goal, Jsonb(slots), pct),
+        )
+    return {"saved": True, "understanding_pct": pct, "slots": slots}
+
+
+@router.get("/projects/{pid}/story")
+def get_story(pid: UUID, uid: UUID = Depends(current_user)):
+    profile, brief, history, has_profile = _story_context(pid, uid)
+    with db() as c:
+        row = c.execute(
+            "SELECT storyboard_hash, content FROM voxora_v2.storyboards WHERE project_id=%s",
+            (pid,),
+        ).fetchone()
+    board = row[1] if row else None
+    board_hash = row[0] if row else None
+    return {
+        "has_profile": has_profile,
+        "profile": profile,
+        "brief": brief,
+        "messages": history,
+        "storyboard": board,
+        "storyboard_hash": board_hash,
+        "quote": compute_quote(board, brief["duration_seconds"]),
+    }
+
+
+@router.post("/projects/{pid}/chat")
+def studio_chat(pid: UUID, body: ChatIn, uid: UUID = Depends(current_user)):
+    from engines.storyboard_chat.engine import creative_turn
+
+    profile, brief, history, _ = _story_context(pid, uid)
+    turn = creative_turn(profile, brief, history, body.message.strip())
+
+    with db() as c:
+        c.execute(
+            "INSERT INTO voxora_v2.story_messages (project_id, role, content) VALUES (%s, %s, %s)",
+            (pid, "user", body.message.strip()),
+        )
+        c.execute(
+            "INSERT INTO voxora_v2.story_messages (project_id, role, content) VALUES (%s, %s, %s)",
+            (pid, "assistant", turn["reply"]),
+        )
+        c.execute(
+            """INSERT INTO voxora_v2.briefs (project_id, slots, understanding_pct)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (project_id) DO UPDATE
+               SET slots=excluded.slots, understanding_pct=excluded.understanding_pct, updated_at=now()""",
+            (pid, Jsonb(turn["slots"]), turn["understanding_pct"]),
+        )
+    return turn
+
+
+@router.post("/projects/{pid}/storyboard")
+def generate_storyboard(pid: UUID, uid: UUID = Depends(current_user)):
+    from engines.storyboard_chat.engine import build_storyboard
+
+    profile, brief, history, _ = _story_context(pid, uid)
+    if brief["understanding_pct"] < 100 and not history:
+        raise HTTPException(409, "Complete the creative conversation until understanding reaches 100%.")
+    board = build_storyboard(profile, brief, history)
+    board_hash = compute_storyboard_hash(board)
+    with db() as c:
+        c.execute(
+            """INSERT INTO voxora_v2.storyboards (project_id, storyboard_hash, content)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (project_id) DO UPDATE
+               SET storyboard_hash=excluded.storyboard_hash, content=excluded.content, updated_at=now()""",
+            (pid, board_hash, Jsonb(board)),
+        )
+        c.execute("UPDATE voxora_v2.projects SET status='storyboard_ready' WHERE id=%s", (pid,))
+    return {"storyboard": board, "storyboard_hash": board_hash, "quote": compute_quote(board, brief["duration_seconds"])}
+
+
+@router.put("/projects/{pid}/storyboard")
+def update_storyboard(pid: UUID, body: StoryboardIn, uid: UUID = Depends(current_user)):
+    board = {"summary": body.summary, "scenes": body.scenes}
+    board_hash = compute_storyboard_hash(board)
+    with db() as c:
+        require_project(c, pid, uid)
+        c.execute(
+            """INSERT INTO voxora_v2.storyboards (project_id, storyboard_hash, content)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (project_id) DO UPDATE
+               SET storyboard_hash=excluded.storyboard_hash, content=excluded.content, updated_at=now()""",
+            (pid, board_hash, Jsonb(board)),
+        )
+    return {"storyboard": board, "storyboard_hash": board_hash, "quote": compute_quote(board)}
+
+
+# --- Engine 3 (pixel_preview): Apply Changes -> Cached B&W / Colored Pixel MP4 ---
+
+
+@router.post("/projects/{pid}/pixel-preview")
+def apply_pixel_preview(pid: UUID, uid: UUID = Depends(current_user)):
+    from engines.pixel_preview.engine import render_pixel_preview
+
+    with db() as c:
+        proj = require_project(c, pid, uid)
+        board_row = c.execute(
+            "SELECT storyboard_hash, content FROM voxora_v2.storyboards WHERE project_id=%s",
+            (pid,),
+        ).fetchone()
+        if not board_row:
+            raise HTTPException(409, "Generate a storyboard first.")
+        tier_row = c.execute("SELECT tier FROM voxora_v2.users WHERE id=%s", (uid,)).fetchone()
+        user_tier = tier_row[0] if tier_row else "standard"
+        photos = [
+            str(storage.get_path(r[0]))
+            for r in c.execute(
+                "SELECT storage_key FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at LIMIT 6",
+                (proj[2],),
+            ).fetchall()
+        ]
+
+    board_hash, board = board_row
+    color_mode = "color" if user_tier == "premium" else "bw"
+    preview_key = f"cache/pixel/{pid}/{board_hash}_{color_mode}.mp4"
+
+    if storage.exists(preview_key):
+        return {"state": "done", "cached": True, "color_mode": color_mode, "storyboard_hash": board_hash}
+
+    def _run(_job_id: UUID, _payload: dict) -> dict:
+        out_path = storage.get_path(preview_key)
+        return render_pixel_preview(board, photos, out_path, color_mode=color_mode)
+
+    job_id = jobs.enqueue("pixel_preview", pid, uid, {"hash": board_hash, "mode": color_mode}, _run)
+    return {"job_id": str(job_id), "state": "queued", "cached": False, "color_mode": color_mode}
+
+
+@router.get("/projects/{pid}/pixel-preview/status")
+def pixel_preview_status(pid: UUID, uid: UUID = Depends(current_user)):
+    with db() as c:
+        require_project(c, pid, uid)
+    return jobs.latest_job("pixel_preview", pid) or {"state": "none"}
+
+
+@router.get("/projects/{pid}/pixel-preview/video")
+def pixel_preview_video(pid: UUID, uid: UUID = Depends(current_user)):
+    with db() as c:
+        require_project(c, pid, uid)
+        board_row = c.execute("SELECT storyboard_hash FROM voxora_v2.storyboards WHERE project_id=%s", (pid,)).fetchone()
+        tier_row = c.execute("SELECT tier FROM voxora_v2.users WHERE id=%s", (uid,)).fetchone()
+    if not board_row:
+        raise HTTPException(404)
+    color_mode = "color" if (tier_row and tier_row[0] == "premium") else "bw"
+    key = f"cache/pixel/{pid}/{board_row[0]}_{color_mode}.mp4"
+    if not storage.exists(key):
+        raise HTTPException(404, "Click Apply Changes to render pixel preview.")
+    return FileResponse(storage.get_path(key), media_type="video/mp4")
