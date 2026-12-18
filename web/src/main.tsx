@@ -3,26 +3,40 @@ import { createRoot } from 'react-dom/client';
 import { api, jsonReq } from './api';
 import { AuthView } from './components/AuthView';
 import { CaptureHud } from './components/CaptureHud';
+import { LandingView } from './components/LandingView';
 import { ProductsView } from './components/ProductsView';
 import { StudioView } from './components/StudioView';
 import './style.css';
 import type { Me, Product, Project } from './types';
 
+type HealthInfo = {
+  ok: boolean;
+  test_mode: boolean;
+  engines: Record<string, { ready: boolean }>;
+};
+
 function App() {
   const pathMatch = window.location.pathname.match(/^\/capture\/([^/]+)$/);
   const [captureToken, setCaptureToken] = useState<string | null>(pathMatch ? pathMatch[1] : null);
   const [me, setMe] = useState<Me | null>(null);
+  const [authScreen, setAuthScreen] = useState<'landing' | 'login' | 'register'>('landing');
   const [products, setProducts] = useState<Product[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [health, setHealth] = useState<HealthInfo | null>(null);
   const [tab, setTab] = useState<'dashboard' | 'products' | 'projects' | 'studio'>('dashboard');
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [projName, setProjName] = useState('');
   const [projProd, setProjProd] = useState('');
 
   async function refresh() {
-    const [p, j] = await Promise.all([api<Product[]>('/products'), api<Project[]>('/projects')]);
+    const [p, j, h] = await Promise.all([
+      api<Product[]>('/products'),
+      api<Project[]>('/projects'),
+      api<HealthInfo>('/health').catch(() => null),
+    ]);
     setProducts(p);
     setProjects(j);
+    if (h) setHealth(h);
   }
 
   useEffect(() => {
@@ -55,7 +69,14 @@ function App() {
           <img src="/voxora-logo.jpg" alt="Voxora logo" className="brand-img" />
           <span>voxora</span>
         </div>
-        {me && (
+        {!me ? (
+          <div className="account">
+            <button onClick={() => setAuthScreen('login')}>Sign in</button>
+            <button className="primary" onClick={() => setAuthScreen('register')}>
+              Get Started
+            </button>
+          </div>
+        ) : (
           <>
             <nav>
               <button className={tab === 'dashboard' ? 'active' : ''} onClick={() => setTab('dashboard')}>
@@ -75,6 +96,7 @@ function App() {
                 onClick={async () => {
                   await api('/auth/logout', { method: 'POST' });
                   setMe(null);
+                  setAuthScreen('landing');
                 }}
               >
                 Sign out
@@ -86,12 +108,18 @@ function App() {
 
       <main>
         {!me ? (
-          <AuthView
-            onAuth={async (user) => {
-              setMe(user);
-              await refresh();
-            }}
-          />
+          authScreen === 'landing' ? (
+            <LandingView onStart={(reg) => setAuthScreen(reg ? 'register' : 'login')} />
+          ) : (
+            <AuthView
+              initialRegister={authScreen === 'register'}
+              onBack={() => setAuthScreen('landing')}
+              onAuth={async (user) => {
+                setMe(user);
+                await refresh();
+              }}
+            />
+          )
         ) : tab === 'dashboard' ? (
           <div>
             <section className="hero-banner">
@@ -145,6 +173,20 @@ function App() {
                 <p style={{ margin: 0 }}>Lock your dynamic quote, review the watermarked render, and unlock the clean final video.</p>
               </div>
             </section>
+
+            {health && (
+              <section className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                <div>
+                  <strong>Engine Cluster Status</strong>
+                  <div className="hint" style={{ marginTop: 2 }}>
+                    {Object.entries(health.engines)
+                      .map(([k, v]) => `${k}: ${v.ready ? 'Ready' : 'Offline'}`)
+                      .join(' · ')}
+                  </div>
+                </div>
+                <span className="tier-pill">{health.test_mode ? 'Test Mode Active' : 'Production Mode'}</span>
+              </section>
+            )}
 
             {projects.length > 0 && (
               <section className="card">

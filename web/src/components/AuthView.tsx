@@ -2,8 +2,16 @@ import React, { useState } from 'react';
 import { api, jsonReq } from '../api';
 import type { Me } from '../types';
 
-export function AuthView({ onAuth }: { onAuth: (me: Me) => void }) {
-  const [loginMode, setLoginMode] = useState(true);
+export function AuthView({
+  onAuth,
+  initialRegister = false,
+  onBack,
+}: {
+  onAuth: (me: Me) => void;
+  initialRegister?: boolean;
+  onBack?: () => void;
+}) {
+  const [loginMode, setLoginMode] = useState(!initialRegister);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -47,6 +55,13 @@ export function AuthView({ onAuth }: { onAuth: (me: Me) => void }) {
       <button className="text-btn" onClick={() => setLoginMode(!loginMode)} style={{ marginTop: 12 }}>
         {loginMode ? 'New to Voxora? Create an account' : 'Already have an account? Sign in'}
       </button>
+      {onBack && (
+        <div>
+          <button className="text-btn" onClick={onBack} style={{ marginTop: 4, fontSize: 13 }}>
+            ← Back to overview
+          </button>
+        </div>
+      )}
     </div>
   );
 }
