@@ -70,13 +70,15 @@ def _issue_cookies(response: Response, uid: UUID, device_id: str, ip_addr: str) 
                VALUES (%s, %s, %s, %s, %s)""",
             (hashlib.sha256(token.encode()).hexdigest(), uid, device_id, ip_addr, expires),
         )
-    secure = not test_mode()
-    response.set_cookie("voxora_session", token, httponly=True, samesite="lax", secure=secure, max_age=14 * 86400)
+    cross_site = setting("VOXORA_PUBLIC_URL", "").startswith("https://")
+    secure = (not test_mode()) or cross_site
+    samesite = "none" if cross_site else "lax"
+    response.set_cookie("voxora_session", token, httponly=True, samesite=samesite, secure=secure, max_age=14 * 86400)
     response.set_cookie(
         "voxora_device",
         _sign_device(device_id),
         httponly=True,
-        samesite="lax",
+        samesite=samesite,
         secure=secure,
         max_age=365 * 86400,
     )
