@@ -91,10 +91,13 @@ export function StudioView({
 
   async function saveBrief() {
     setBusy(true);
+    setNotice('');
     try {
       await api(`/projects/${project.id}/brief`, jsonReq({ video_type: videoType, duration_seconds: duration, theme, audience, goal }, 'PUT'));
       await loadStudio();
       setNotice('Brief saved.');
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not save brief');
     } finally {
       setBusy(false);
     }
@@ -103,10 +106,13 @@ export function StudioView({
   async function sendChat() {
     if (!chatMsg.trim()) return;
     setBusy(true);
+    setNotice('');
     try {
       await api(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg }));
       setChatMsg('');
       await loadStudio();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Chat request failed');
     } finally {
       setBusy(false);
     }
@@ -114,6 +120,7 @@ export function StudioView({
 
   async function generateStoryboard() {
     setBusy(true);
+    setNotice('');
     try {
       await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
       await loadStudio();
@@ -126,10 +133,13 @@ export function StudioView({
 
   async function applyPixelChanges() {
     setBusy(true);
+    setNotice('');
     try {
       const res = await api<JobStatus>(`/projects/${project.id}/pixel-preview`, { method: 'POST' });
       setPixelJob(res);
       if (res.state === 'done') setPixelVersion((v) => v + 1);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not render pixel preview');
     } finally {
       setBusy(false);
     }

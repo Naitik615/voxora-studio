@@ -18,6 +18,7 @@ function ProductCard({
   const [profile, setProfile] = useState<ProductProfile | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [captureLink, setCaptureLink] = useState('');
+  const [captureToken, setCaptureToken] = useState('');
   const [editPrompt, setEditPrompt] = useState('');
   const [modelJob, setModelJob] = useState<JobStatus>({ state: product.status === 'model_ready' || product.confirmed ? 'done' : 'none' });
   const [modelVersion, setModelVersion] = useState(0);
@@ -50,9 +51,28 @@ function ProductCard({
     return () => clearInterval(t);
   }, [modelJob.state, product.id]);
 
+  useEffect(() => {
+    if (!captureToken) return;
+    const t = setInterval(async () => {
+      const st = await api<{ status: string; captured_count: number }>(`/capture/${captureToken}`).catch(() => null);
+      if (!st) return;
+      if (st.captured_count > photos.length) {
+        await loadDetails();
+        await onRefresh();
+      }
+      if (st.status === 'completed') {
+        setCaptureToken('');
+        setQrDataUrl('');
+        setMsg(`Phone capture complete (${st.captured_count} angles uploaded).`);
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [captureToken, photos.length]);
+
   async function uploadFiles(files: FileList | null) {
     if (!files) return;
     setBusy(true);
+    setMsg('');
     try {
       for (const file of Array.from(files)) {
         const form = new FormData();
@@ -62,19 +82,26 @@ function ProductCard({
       }
       await loadDetails();
       await onRefresh();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Upload failed');
     } finally {
       setBusy(false);
     }
   }
 
   async function startPhoneCapture() {
-    const res = await api<{ token: string; capture_path: string }>(`/products/${product.id}/capture-session`, { method: 'POST' });
-    const fullUrl = `${window.location.origin}${res.capture_path}`;
-    setCaptureLink(fullUrl);
-    setQrDataUrl(await QRCode.toDataURL(fullUrl, { width: 150, margin: 1 }));
-    // If already on mobile, allow 1-tap direct launch
-    if (/Mobi|Android|iPhone/i.test(navigator.userAgent)) {
-      onOpenCapture(res.token);
+    setMsg('');
+    try {
+      const res = await api<{ token: string; capture_path: string }>(`/products/${product.id}/capture-session`, { method: 'POST' });
+      const fullUrl = `${window.location.origin}${res.capture_path}`;
+      setCaptureToken(res.token);
+      setCaptureLink(fullUrl);
+      setQrDataUrl(await QRCode.toDataURL(fullUrl, { width: 150, margin: 1 }));
+      if (/Mobi|Android|iPhone/i.test(navigator.userAgent)) {
+        onOpenCapture(res.token);
+      }
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Could not start capture session');
     }
   }
 

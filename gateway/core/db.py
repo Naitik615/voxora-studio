@@ -29,6 +29,17 @@ def init_schema() -> None:
                 canonical_email text NOT NULL,
                 password_hash text NOT NULL,
                 tier text NOT NULL DEFAULT 'standard',
+                email_verified boolean NOT NULL DEFAULT false,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )"""
+        )
+        c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT false")
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS voxora_v2.email_otps (
+                email text PRIMARY KEY,
+                code_hash text NOT NULL,
+                expires_at timestamptz NOT NULL,
+                attempts int NOT NULL DEFAULT 0,
                 created_at timestamptz NOT NULL DEFAULT now()
             )"""
         )
