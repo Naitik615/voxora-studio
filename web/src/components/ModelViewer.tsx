@@ -22,7 +22,7 @@ export function ModelViewer({
     setStatus('loading');
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#f4f1fb');
+    scene.background = new THREE.Color('#f1f2f7');
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
     camera.position.set(2.4, 1.4, 3.1);
 
@@ -35,32 +35,45 @@ export function ModelViewer({
     scene.add(new THREE.HemisphereLight(0xffffff, 0x777777, 2.0));
 
     let disposed = false;
-    new GLTFLoader().load(
-      `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`,
-      (gltf) => {
+    const url = `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`;
+
+    fetch(url, { credentials: 'include' })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((buffer) => {
         if (disposed) return;
-        if (dots) {
-          gltf.scene.traverse((obj) => {
-            if (obj instanceof THREE.Mesh) {
-              const pts = new THREE.Points(
-                obj.geometry,
-                new THREE.PointsMaterial({ color: 0x17151f, size: 0.02, sizeAttenuation: true }),
-              );
-              pts.position.copy(obj.position);
-              pts.scale.copy(obj.scale);
-              scene.add(pts);
+        new GLTFLoader().parse(
+          buffer,
+          '',
+          (gltf) => {
+            if (disposed) return;
+            if (dots) {
+              gltf.scene.traverse((obj) => {
+                if (obj instanceof THREE.Mesh) {
+                  const pts = new THREE.Points(
+                    obj.geometry,
+                    new THREE.PointsMaterial({ color: 0x131b2e, size: 0.02, sizeAttenuation: true }),
+                  );
+                  pts.position.copy(obj.position);
+                  pts.scale.copy(obj.scale);
+                  scene.add(pts);
+                }
+              });
+            } else {
+              scene.add(gltf.scene);
             }
-          });
-        } else {
-          scene.add(gltf.scene);
-        }
-        setStatus('ready');
-      },
-      undefined,
-      () => {
+            setStatus('ready');
+          },
+          () => {
+            if (!disposed) setStatus('error');
+          },
+        );
+      })
+      .catch(() => {
         if (!disposed) setStatus('error');
-      },
-    );
+      });
 
     let frame = 0;
     function draw() {
