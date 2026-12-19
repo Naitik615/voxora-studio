@@ -17,6 +17,7 @@ from gateway.auth.router import current_user
 from gateway.core import jobs, storage
 from gateway.core.config import bool_setting, setting, test_mode
 from gateway.core.db import db
+from gateway.core.mailer import send_email
 from gateway.projects.router import require_project
 from gateway.studio.router import compute_quote
 
@@ -24,11 +25,7 @@ router = APIRouter(prefix="/api", tags=["orders"])
 
 
 def _send_email(uid: UUID, pid: UUID, stage: str) -> None:
-    key = setting("RESEND_API_KEY")
-    sender = setting("RESEND_FROM")
-    origin = setting("VOXORA_PUBLIC_URL")
-    if not key or not sender or not origin:
-        return
+    origin = setting("VOXORA_PUBLIC_URL").rstrip("/") or "https://voxora-studio-mu.vercel.app"
     with db() as c:
         row = c.execute(
             "SELECT u.email, p.name FROM voxora_v2.users u JOIN voxora_v2.projects p ON p.user_id=u.id WHERE u.id=%s AND p.id=%s",
@@ -43,19 +40,7 @@ def _send_email(uid: UUID, pid: UUID, stage: str) -> None:
         "paid": ("Your Voxora clean video is ready", f"Payment verified! Download your clean video for '{name}'."),
     }
     subject, body = subjects.get(stage, ("Voxora update", f"Update for '{name}'."))
-    try:
-        with httpx.Client(timeout=15) as client:
-            r = client.post(
-                "https://api.resend.com/emails",
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Idempotency-Key": f"voxora-{stage}-{pid}",
-                },
-                json={"from": sender, "to": [email], "subject": subject, "text": f"{body}\n\nStudio: {origin.rstrip('/')}/"},
-            )
-            r.raise_for_status()
-    except Exception:
-        logging.exception("Resend email failed for %s (%s)", pid, stage)
+    send_email(email, subject, f"{body}\n\nStudio: {origin}/", idempotency_key=f"voxora-{stage}-{pid}")
 
 
 def _order_row(c, pid: UUID):

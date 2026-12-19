@@ -3,18 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-import httpx
 import psycopg
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from gateway.core.config import setting, test_mode
 from gateway.core.db import db
+from gateway.core.mailer import send_email
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -64,27 +63,11 @@ def check_password(password: str, stored: str) -> bool:
 
 
 def _send_otp_email(email: str, code: str) -> bool:
-    key = setting("RESEND_API_KEY")
-    sender = setting("RESEND_FROM")
-    if not key or not sender:
-        return False
-    try:
-        with httpx.Client(timeout=15) as client:
-            r = client.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "from": sender,
-                    "to": [email],
-                    "subject": "Verify your Voxora account",
-                    "text": f"Your Voxora verification code is: {code}\n\nThis code expires in 15 minutes.",
-                },
-            )
-            r.raise_for_status()
-            return True
-    except Exception:
-        logging.exception("Failed to send OTP email to %s", email)
-        return False
+    return send_email(
+        email,
+        "Verify your Voxora account",
+        f"Your Voxora verification code is: {code}\n\nThis code expires in 15 minutes.",
+    )
 
 
 def _create_and_send_otp(c, email: str) -> tuple[bool, str | None]:
