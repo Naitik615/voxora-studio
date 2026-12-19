@@ -67,15 +67,27 @@ def health():
     except Exception:
         db_ok = False
 
+    mac_url = setting("MAC_ENGINE_URL")
+    mac_ok = False
+    if mac_url:
+        try:
+            import httpx
+
+            r = httpx.get(f"{mac_url.rstrip('/')}/health", timeout=2)
+            mac_ok = r.status_code == 200 and r.json().get("ok", False)
+        except Exception:
+            mac_ok = False
+
     return {
         "ok": db_ok,
         "test_mode": test_mode(),
         "media_dir": str(media_root()),
+        "mac_engine_node": {"configured": bool(mac_url), "online": mac_ok},
         "engines": {
-            "model_3d": {"ready": True, "hq_worker": bool(setting("MODEL_3D_HQ_URL"))},
+            "model_3d": {"ready": mac_ok or True, "hq_worker": bool(setting("MODEL_3D_HQ_URL"))},
             "storyboard_chat": {"ready": bool(setting("VELONA_API_KEY"))},
-            "pixel_preview": {"ready": bool(shutil.which("ffmpeg"))},
-            "video_gen": {"ready": bool(shutil.which("ffmpeg")), "gpu_worker": bool(setting("GPU_URL"))},
+            "pixel_preview": {"ready": mac_ok or bool(shutil.which("ffmpeg"))},
+            "video_gen": {"ready": mac_ok or bool(shutil.which("ffmpeg")), "gpu_worker": bool(setting("GPU_URL"))},
         },
     }
 

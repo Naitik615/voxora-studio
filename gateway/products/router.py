@@ -318,7 +318,7 @@ def get_product_profile(pid: UUID, uid: UUID = Depends(current_user)):
 
 @router.post("/products/{pid}/model")
 def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
-    from engines.model_3d.engine import build_glb_from_views
+    from gateway.core.remote_engines import run_build_3d
 
     with db() as c:
         _require_product(c, pid, uid)
@@ -343,7 +343,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
 
     def _run(_job_id: UUID, _payload: dict) -> dict:
         out_path = storage.get_path(model_key)
-        info = build_glb_from_views(views, out_path)
+        info = run_build_3d(views, out_path)
         from psycopg.types.json import Jsonb
 
         with db() as conn:
@@ -371,7 +371,7 @@ def product_model_status(pid: UUID, uid: UUID = Depends(current_user)):
 
 @router.post("/products/{pid}/model/edit")
 def edit_product_model(pid: UUID, body: ModelEditIn, uid: UUID = Depends(current_user)):
-    from engines.model_3d.engine import apply_ai_edit
+    from gateway.core.remote_engines import run_edit_3d
 
     with db() as c:
         _require_product(c, pid, uid)
@@ -382,7 +382,7 @@ def edit_product_model(pid: UUID, body: ModelEditIn, uid: UUID = Depends(current
     if not row:
         raise HTTPException(404, "Build the 3D model first.")
     glb_path = storage.get_path(row[0])
-    result = apply_ai_edit(glb_path, body.instruction)
+    result = run_edit_3d(glb_path, body.instruction)
     with db() as c:
         from psycopg.types.json import Jsonb
 

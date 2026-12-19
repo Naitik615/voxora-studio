@@ -130,7 +130,7 @@ def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
 
 @router.post("/projects/{pid}/submit")
 def submit_order(pid: UUID, uid: UUID = Depends(current_user)):
-    from engines.video_gen.engine import generate_video_package
+    from gateway.core.remote_engines import run_video_gen
 
     with db() as c:
         proj = require_project(c, pid, uid)
@@ -177,7 +177,7 @@ def submit_order(pid: UUID, uid: UUID = Depends(current_user)):
                 (pid,),
             )
         try:
-            info = generate_video_package(package, storage.get_path(final_key), storage.get_path(preview_key))
+            info = run_video_gen(package, storage.get_path(final_key), storage.get_path(preview_key))
             with db() as conn:
                 conn.execute(
                     """UPDATE voxora_v2.production_orders

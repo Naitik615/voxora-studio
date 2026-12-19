@@ -212,7 +212,7 @@ def update_storyboard(pid: UUID, body: StoryboardIn, uid: UUID = Depends(current
 
 @router.post("/projects/{pid}/pixel-preview")
 def apply_pixel_preview(pid: UUID, uid: UUID = Depends(current_user)):
-    from engines.pixel_preview.engine import render_pixel_preview
+    from gateway.core.remote_engines import run_pixel_preview
 
     with db() as c:
         proj = require_project(c, pid, uid)
@@ -241,7 +241,7 @@ def apply_pixel_preview(pid: UUID, uid: UUID = Depends(current_user)):
 
     def _run(_job_id: UUID, _payload: dict) -> dict:
         out_path = storage.get_path(preview_key)
-        return render_pixel_preview(board, photos, out_path, color_mode=color_mode)
+        return run_pixel_preview(board, photos, out_path, color_mode=color_mode)
 
     job_id = jobs.enqueue("pixel_preview", pid, uid, {"hash": board_hash, "mode": color_mode}, _run)
     return {"job_id": str(job_id), "state": "queued", "cached": False, "color_mode": color_mode}
