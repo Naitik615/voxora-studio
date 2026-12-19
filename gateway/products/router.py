@@ -242,6 +242,30 @@ def get_capture_session(token: str):
     return {"product_id": str(row[0]), "product_name": row[1], "status": row[2], "captured_count": row[3]}
 
 
+@router.post("/capture/{token}/plan")
+async def plan_capture_session(token: str, file: UploadFile = File()):
+    """Analyze Shot #1 with Vision AI and return a dynamic product-specific shot plan."""
+    from engines.storyboard_chat.engine import plan_capture_from_first_photo
+
+    with db() as c:
+        row = c.execute(
+            """SELECT cs.product_id, cs.user_id, p.name, p.description
+               FROM voxora_v2.capture_sessions cs
+               JOIN voxora_v2.products p ON p.id=cs.product_id
+               WHERE cs.token=%s AND cs.expires_at>now()""",
+            (token,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Capture session expired.")
+    pid, uid, name, desc = row
+    raw = await file.read(25 * 1024 * 1024 + 1)
+    saved = _save_photo(uid, pid, raw, file.filename or "front.jpg", "front", 0.0, 15.0)
+    with db() as c:
+        c.execute("UPDATE voxora_v2.capture_sessions SET captured_count=captured_count+1 WHERE token=%s", (token,))
+    plan = plan_capture_from_first_photo(name, desc, raw)
+    return {"saved": saved, "plan": plan}
+
+
 @router.post("/capture/{token}/photos")
 async def upload_capture_photo(
     token: str,

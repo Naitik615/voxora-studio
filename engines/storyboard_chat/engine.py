@@ -80,6 +80,67 @@ def analyze_product_photos(name: str, description: str, photos: list[Path]) -> d
     return {k: str(res.get(k, ""))[:1000] for k in ("shape", "colors", "materials", "label_text", "fine_details", "uncertain_details")}
 
 
+def plan_capture_from_first_photo(name: str, description: str, image_bytes: bytes) -> dict[str, Any]:
+    """Analyze the first product photo and return a tailored dynamic shot plan for CaptureHud."""
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    prompt = (
+        f"Product: {name}\nNotes: {description}\n"
+        "Inspect this first photo and design the exact minimal set of camera shots needed to build an accurate 3D model "
+        "without missing critical details (e.g., macro facet/band shots for rings, flat-lay/clasp shots for chains/payals, "
+        "360 orbit + top + label close-up for bottles/boxes).\n"
+        "Return ONLY valid JSON:\n"
+        '{"category": string, "lighting_tip": string, "recommended_mode": "macro_detail"|"orbit_360"|"flat_lay", '
+        '"shots": [{"label": string, "instruction": string, "azimuth_deg": number, "elevation_deg": number, "distance": "macro"|"normal"}]}'
+        "\nInclude 5 to 12 shots."
+    )
+    fallback = {
+        "category": "general_product",
+        "lighting_tip": "Keep even, diffused lighting on a plain surface.",
+        "recommended_mode": "orbit_360",
+        "shots": [
+            {"label": "right", "instruction": "→ Move right 90°", "azimuth_deg": 90, "elevation_deg": 15, "distance": "normal"},
+            {"label": "back", "instruction": "↻ Move to the back", "azimuth_deg": 180, "elevation_deg": 15, "distance": "normal"},
+            {"label": "left", "instruction": "→ Move to the left side", "azimuth_deg": 270, "elevation_deg": 15, "distance": "normal"},
+            {"label": "angle_45", "instruction": "↗ Raise slightly (45° front)", "azimuth_deg": 45, "elevation_deg": 45, "distance": "normal"},
+            {"label": "top", "instruction": "↑ Point down for Top view", "azimuth_deg": 0, "elevation_deg": 80, "distance": "normal"},
+        ],
+    }
+    if not setting("VELONA_API_KEY"):
+        return fallback
+    try:
+        raw = _complete(
+            "You are a 3D photogrammetry capture director. Output ONLY valid JSON.",
+            [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
+            900,
+        )
+        res = _parse_json(raw)
+        if not isinstance(res, dict) or not isinstance(res.get("shots"), list) or not res["shots"]:
+            return fallback
+        shots = []
+        for i, s in enumerate(res["shots"][:14]):
+            if not isinstance(s, dict):
+                continue
+            shots.append(
+                {
+                    "label": str(s.get("label", f"shot_{i+1}"))[:32].lower().replace(" ", "_"),
+                    "instruction": str(s.get("instruction", "Move to next angle"))[:100],
+                    "azimuth_deg": float(s.get("azimuth_deg", (i + 1) * 45)) % 360,
+                    "elevation_deg": max(-20.0, min(89.0, float(s.get("elevation_deg", 15)))),
+                    "distance": "macro" if s.get("distance") == "macro" else "normal",
+                }
+            )
+        if not shots:
+            return fallback
+        return {
+            "category": str(res.get("category", "product"))[:60],
+            "lighting_tip": str(res.get("lighting_tip", fallback["lighting_tip"]))[:200],
+            "recommended_mode": str(res.get("recommended_mode", "orbit_360")),
+            "shots": shots,
+        }
+    except Exception:
+        return fallback
+
+
 def compute_understanding(brief: dict, existing_slots: dict) -> tuple[dict, int]:
     slots = dict(existing_slots or {})
     if brief.get("video_type"):

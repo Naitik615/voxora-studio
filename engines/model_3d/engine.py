@@ -1,4 +1,4 @@
-"""Engine 1: 3D Model Creation & Constrained AI Parameter Edit."""
+"""Engine 1: 3D Model Creation, Constrained Gap Completion, and JSON-Only AI Parameter Edit."""
 from __future__ import annotations
 
 import base64
@@ -15,7 +15,7 @@ from PIL import Image, ImageOps
 
 from gateway.core.config import setting
 
-GRID_SIZE = 44  # Clean CPU resolution; fast on Mac & Debian i3 8GB
+GRID_SIZE = 56  # Sharper CPU resolution while staying fast on Mac & Debian i3
 
 ANGLE_AZIMUTH = {
     "front": 0.0,
@@ -26,7 +26,7 @@ ANGLE_AZIMUTH = {
 
 
 def _extract_mask_pil(path: Path, size: int = GRID_SIZE) -> tuple[set[tuple[int, int]], Image.Image]:
-    """Segment foreground using rembg if installed, else corner-seeded silhouette."""
+    """Segment foreground using rembg (u2netp) if installed, else corner-seeded silhouette."""
     img = ImageOps.exif_transpose(Image.open(path)).convert("RGB").resize((size, size))
     try:
         from rembg import new_session, remove  # type: ignore
@@ -44,7 +44,7 @@ def _extract_mask_pil(path: Path, size: int = GRID_SIZE) -> tuple[set[tuple[int,
     pix = img.load()
     corners = [pix[x, y] for x, y in ((0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1))]
     bg = tuple(sorted(c[i] for c in corners)[2] for i in range(3))
-    raw = [[sum((pix[x, y][i] - bg[i]) ** 2 for i in range(3)) > 46**2 for x in range(size)] for y in range(size)]
+    raw = [[sum((pix[x, y][i] - bg[i]) ** 2 for i in range(3)) > 44**2 for x in range(size)] for y in range(size)]
 
     seen: set[tuple[int, int]] = set()
     largest: set[tuple[int, int]] = set()
@@ -77,8 +77,29 @@ def _project_uv(x: float, y: float, z: float, az_deg: float, size: int) -> tuple
     return max(0, min(size - 1, u)), max(0, min(size - 1, v))
 
 
-def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> dict[str, Any]:
-    """Build a multi-view vertex-colored .glb (or delegate to optional HQ/GPU worker)."""
+def _close_small_gaps(occupied: set[tuple[int, int, int]]) -> set[tuple[int, int, int]]:
+    """Constrained shape completion: fill isolated 1-voxel pinholes surrounded by >=5 neighbors."""
+    completed = set(occupied)
+    candidates: set[tuple[int, int, int]] = set()
+    dirs = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+    for x, y, z in occupied:
+        for dx, dy, dz in dirs:
+            nb = (x + dx, y + dy, z + dz)
+            if nb not in occupied:
+                candidates.add(nb)
+    for x, y, z in candidates:
+        neighbors = sum(1 for dx, dy, dz in dirs if (x + dx, y + dy, z + dz) in occupied)
+        if neighbors >= 5:
+            completed.add((x, y, z))
+    return completed
+
+
+def build_glb_from_views(
+    views: list[dict[str, Any]],
+    output: Path,
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0),
+) -> dict[str, Any]:
+    """Build a multi-view vertex-colored .glb with constrained gap/color completion (or remote HQ/GPU)."""
     hq_url = setting("MODEL_3D_HQ_URL") or setting("MODEL_3D_GPU_URL")
     if hq_url:
         try:
@@ -90,7 +111,7 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
                         "elevation_deg": v.get("elevation_deg"),
                         "data_base64": base64.b64encode(Path(v["path"]).read_bytes()).decode("ascii"),
                     }
-                    for v in views[:24]
+                    for v in views[:49]
                 ]
             }
             headers = {}
@@ -107,12 +128,18 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
         except Exception:
             pass  # Fall back cleanly to CPU builder if HQ worker is offline
 
-    parsed_views: list[tuple[float, set[tuple[int, int]], Any]] = []
+    side_views: list[tuple[float, set[tuple[int, int]], Any]] = []
+    top_pixels: list[Any] = []
+
     for v in views:
         ang = str(v.get("angle", "other"))
         elev = v.get("elevation_deg")
-        if ang == "top" or (elev is not None and float(elev) > 45):
+        is_top = ang == "top" or (elev is not None and float(elev) > 55)
+        if is_top:
+            _, top_img = _extract_mask_pil(Path(v["path"]), GRID_SIZE)
+            top_pixels.append(top_img.load())
             continue
+
         az = v.get("azimuth_deg")
         if az is None:
             if ang in ANGLE_AZIMUTH:
@@ -125,10 +152,10 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
             else:
                 continue
         mask, img = _extract_mask_pil(Path(v["path"]), GRID_SIZE)
-        parsed_views.append((float(az) % 360.0, mask, img.load()))
+        side_views.append((float(az) % 360.0, mask, img.load()))
 
-    if len(parsed_views) < 2:
-        raise ValueError("Provide at least 2 angled views (e.g. front + side, or guided orbit capture).")
+    if len(side_views) < 2:
+        raise ValueError("Provide at least 2 angled views (e.g. front + side, or guided AI capture).")
 
     occupied: set[tuple[int, int, int]] = set()
     for y_idx in range(GRID_SIZE):
@@ -137,11 +164,13 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
             nx = (x_idx + 0.5) / GRID_SIZE * 2.0 - 1.0
             for z_idx in range(GRID_SIZE):
                 nz = (z_idx + 0.5) / GRID_SIZE * 2.0 - 1.0
-                if all(_project_uv(nx, ny, nz, az, GRID_SIZE) in mask for az, mask, _ in parsed_views):
+                if all(_project_uv(nx, ny, nz, az, GRID_SIZE) in mask for az, mask, _ in side_views):
                     occupied.add((x_idx, y_idx, z_idx))
 
     if len(occupied) < 60:
         raise ValueError("The angled silhouettes did not overlap enough to form a 3D model.")
+
+    occupied = _close_small_gaps(occupied)
 
     faces = [
         ((0, 0, -1), [(0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)], (0.0, 0.0, -1.0)),
@@ -164,13 +193,30 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
         for (dx, dy, dz), corners, (nx_f, ny_f, nz_f) in faces:
             if (x + dx, y + dy, z + dz) in occupied:
                 continue
-            # Pick best matching camera view by dot product with face normal
-            best_view = max(
-                parsed_views,
-                key=lambda item: (-math.sin(math.radians(item[0])) * nx_f - math.cos(math.radians(item[0])) * nz_f),
-            )
-            u, v = _project_uv(cx, cy, cz, best_view[0], GRID_SIZE)
-            rgb = best_view[2][u, v]
+
+            if ny_f > 0.5 and top_pixels:
+                tx = max(0, min(GRID_SIZE - 1, x))
+                tz = max(0, min(GRID_SIZE - 1, z))
+                rgb = top_pixels[0][tx, tz]
+            else:
+                # Normal-weighted blend across top 2 closest views for smooth seam completion
+                scored = sorted(
+                    side_views,
+                    key=lambda item: (-math.sin(math.radians(item[0])) * nx_f - math.cos(math.radians(item[0])) * nz_f),
+                    reverse=True,
+                )
+                w_sum = 0.0
+                r_acc = g_acc = b_acc = 0.0
+                for az, _, pix in scored[:2]:
+                    dot = max(0.05, -math.sin(math.radians(az)) * nx_f - math.cos(math.radians(az)) * nz_f)
+                    u, v = _project_uv(cx, cy, cz, az, GRID_SIZE)
+                    cr, cg, cb = pix[u, v]
+                    r_acc += cr * dot
+                    g_acc += cg * dot
+                    b_acc += cb * dot
+                    w_sum += dot
+                rgb = (int(r_acc / w_sum), int(g_acc / w_sum), int(b_acc / w_sum))
+
             base = len(positions) // 3
             for ox, oy, oz in corners:
                 px = ((x + ox) / GRID_SIZE * 2.0 - 1.0) * sx
@@ -222,9 +268,9 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
     tmp.replace(output)
 
     return {
-        "quality": "multi_view" if len(parsed_views) >= 4 else "rough",
-        "worker": "cpu_hull",
-        "views_used": len(parsed_views),
+        "quality": "multi_view" if len(side_views) >= 4 else "rough",
+        "worker": "cpu_hull_completed",
+        "views_used": len(side_views) + len(top_pixels),
         "voxels": len(occupied),
         "faces": len(indices) // 6,
         "file_bytes": output.stat().st_size,
@@ -232,7 +278,7 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path, scale: tuple
 
 
 def apply_ai_edit(glb_path: Path, instruction: str) -> dict[str, Any]:
-    """Translate a natural-language edit into bounded JSON parameters and scale/tint GLB deterministically."""
+    """Translate a natural-language edit into bounded JSON parameters and scale GLB deterministically."""
     key = setting("VELONA_API_KEY")
     params = {"scale_x": 1.0, "scale_y": 1.0, "scale_z": 1.0, "brightness": 1.0, "summary": "Applied subtle adjustment."}
     if key:
@@ -266,7 +312,6 @@ def apply_ai_edit(glb_path: Path, instruction: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    # Mutate only the JSON node scale in the GLB safely (never raw vertex corruption)
     raw_bytes = glb_path.read_bytes()
     magic, version, _ = struct.unpack("<4sII", raw_bytes[:12])
     if magic != b"glTF" or version != 2:
