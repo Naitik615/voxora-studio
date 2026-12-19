@@ -197,7 +197,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
           <div style={{ textAlign: 'center', fontSize: 13 }}>{uploaded} / 13 angles uploaded</div>
         </div>
 
-        <div className="capture-reticle">{arrowHint}</div>
+        <div className="capture-reticle">
+          {done ? '✓ All angles uploaded! You can close this tab and continue on your computer.' : arrowHint}
+        </div>
 
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
           {!started ? (
@@ -209,9 +211,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
               Manual Snap Next Angle
             </button>
           ) : (
-            <button className="primary" onClick={onExit}>
-              Done — Return to Studio
-            </button>
+            <div style={{ textAlign: 'center', fontSize: 13, color: '#e2e8f0' }}>
+              <strong>Scan complete ({uploaded} photos sent to studio)</strong>
+            </div>
           )}
         </div>
       </div>
