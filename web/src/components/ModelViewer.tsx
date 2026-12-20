@@ -23,8 +23,8 @@ export function ModelViewer({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#f1f2f7');
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
-    camera.position.set(2.4, 1.4, 3.1);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 100);
+    camera.position.set(2.2, 1.4, 2.8);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -32,10 +32,26 @@ export function ModelViewer({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x777777, 2.0));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x777777, 2.2));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    dirLight.position.set(3, 5, 4);
+    scene.add(dirLight);
 
     let disposed = false;
     const url = `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`;
+
+    function fitCameraToObject(obj: THREE.Object3D) {
+      const box = new THREE.Box3().setFromObject(obj);
+      if (box.isEmpty()) return;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 0.2);
+      obj.position.sub(center);
+      const dist = maxDim * 1.85;
+      camera.position.set(dist * 0.75, dist * 0.5, dist);
+      controls.target.set(0, 0, 0);
+      controls.update();
+    }
 
     fetch(url, { credentials: 'include' })
       .then((res) => {
@@ -49,21 +65,24 @@ export function ModelViewer({
           '',
           (gltf) => {
             if (disposed) return;
+            const group = new THREE.Group();
             if (dots) {
               gltf.scene.traverse((obj) => {
                 if (obj instanceof THREE.Mesh) {
                   const pts = new THREE.Points(
                     obj.geometry,
-                    new THREE.PointsMaterial({ color: 0x131b2e, size: 0.02, sizeAttenuation: true }),
+                    new THREE.PointsMaterial({ color: 0x131b2e, size: 0.025, sizeAttenuation: true }),
                   );
                   pts.position.copy(obj.position);
                   pts.scale.copy(obj.scale);
-                  scene.add(pts);
+                  group.add(pts);
                 }
               });
             } else {
-              scene.add(gltf.scene);
+              group.add(gltf.scene);
             }
+            scene.add(group);
+            fitCameraToObject(group);
             setStatus('ready');
           },
           () => {
@@ -79,8 +98,8 @@ export function ModelViewer({
     function draw() {
       if (disposed) return;
       frame = requestAnimationFrame(draw);
-      const w = host!.clientWidth || 300;
-      const h = host!.clientHeight || 300;
+      const w = host!.clientWidth || 320;
+      const h = host!.clientHeight || 320;
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
