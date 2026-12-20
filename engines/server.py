@@ -91,7 +91,10 @@ def api_build_3d(body: Build3DIn):
                 }
             )
         out = root / "model.glb"
-        info = build_glb_from_views(views, out)
+        try:
+            info = build_glb_from_views(views, out)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return {"info": info, "glb_base64": base64.b64encode(out.read_bytes()).decode("ascii")}
 
 
