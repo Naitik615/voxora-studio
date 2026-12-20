@@ -32,8 +32,9 @@ export function ModelViewer({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x777777, 2.2));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.4));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xbbbbbb, 1.6));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
     dirLight.position.set(3, 5, 4);
     scene.add(dirLight);
 

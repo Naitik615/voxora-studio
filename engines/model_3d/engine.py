@@ -183,7 +183,8 @@ def _build_smooth_numpy(
             w_sum += dot
         v_colors[i, :3] = [int(r_acc / w_sum), int(g_acc / w_sum), int(b_acc / w_sum)]
 
-    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=v_colors)
+    mat = trimesh.visual.material.PBRMaterial(roughnessFactor=0.92, metallicFactor=0.0)
+    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=v_colors, material=mat)
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = output.with_suffix(".glb.tmp")
     mesh.export(tmp, file_type="glb")
@@ -258,8 +259,9 @@ def build_glb_from_views(
         mask_img, rgb_img = _segment_and_center(Path(v["path"]), GRID_SIZE)
         side_views.append((float(az) % 360.0, mask_img, rgb_img))
 
-    if len(side_views) < 2:
-        raise ValueError("Provide at least 2 angled views (e.g. front + side, or guided AI capture).")
+    distinct_az = {round(az / 20.0) for az, _, _ in side_views}
+    if len(distinct_az) < 2:
+        raise ValueError("Tag at least 2 different angles (e.g. front + left/right) before building the 3D model.")
 
     return _build_smooth_numpy(side_views, top_rgb, output, scale)
 

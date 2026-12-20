@@ -75,9 +75,11 @@ function ProductCard({
     setMsg('');
     try {
       for (const file of Array.from(files)) {
+        const lower = file.name.toLowerCase();
+        const detected = (['front', 'back', 'left', 'right', 'top'] as const).find((a) => lower.includes(a));
         const form = new FormData();
         form.append('file', file);
-        form.append('angle', angle);
+        form.append('angle', detected || angle);
         await api(`/products/${product.id}/photos`, { method: 'POST', body: form });
       }
       await loadDetails();
@@ -87,6 +89,11 @@ function ProductCard({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function changePhotoAngle(photoId: string, newAngle: string) {
+    await api(`/products/${product.id}/photos/${photoId}/angle`, jsonReq({ angle: newAngle }, 'PUT'));
+    await loadDetails();
   }
 
   async function startPhoneCapture() {
@@ -208,9 +215,18 @@ function ProductCard({
           {photos.map((p) => (
             <div className="photo-item" key={p.id}>
               <img src={apiUrl(`/products/${product.id}/photos/${p.id}`)} alt={p.angle} />
-              <small className="hint" style={{ textAlign: 'center' }}>
-                {p.angle}
-              </small>
+              <select
+                value={p.angle}
+                onChange={(e) => changePhotoAngle(p.id, e.target.value).catch((err) => setMsg(err.message))}
+              >
+                <option value="front">front</option>
+                <option value="right">right</option>
+                <option value="back">back</option>
+                <option value="left">left</option>
+                <option value="top">top</option>
+                <option value="other">other</option>
+                {p.angle.startsWith('orbit_') && <option value={p.angle}>{p.angle}</option>}
+              </select>
             </div>
           ))}
         </div>
