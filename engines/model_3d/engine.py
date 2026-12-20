@@ -105,7 +105,7 @@ def _build_smooth_numpy(
 ) -> dict[str, Any]:
     import numpy as np  # type: ignore
     import trimesh  # type: ignore
-    from scipy.ndimage import binary_closing, gaussian_filter  # type: ignore
+    from scipy.ndimage import binary_closing, binary_fill_holes, gaussian_filter  # type: ignore
     from skimage.measure import marching_cubes  # type: ignore
 
     n = GRID_SIZE
@@ -117,7 +117,7 @@ def _build_smooth_numpy(
 
     side_arrays: list[tuple[float, np.ndarray, np.ndarray]] = []
     for az, mask_img, rgb_img in side_views:
-        m_arr = np.asarray(mask_img, dtype=np.uint8) > 96
+        m_arr = binary_fill_holes(np.asarray(mask_img, dtype=np.uint8) > 96)
         r_arr = np.asarray(rgb_img, dtype=np.uint8)
         rad = math.radians(az)
         u_norm = X * math.cos(rad) + Z * math.sin(rad)
