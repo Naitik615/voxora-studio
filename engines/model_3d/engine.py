@@ -222,16 +222,18 @@ def build_glb_from_views(
             headers = {}
             if tok := setting("MODEL_3D_HQ_TOKEN") or setting("GPU_TOKEN"):
                 headers["Authorization"] = f"Bearer {tok}"
-            with httpx.Client(timeout=180) as client:
+            with httpx.Client(timeout=300) as client:
                 r = client.post(hq_url.rstrip("/") + "/build", json=payload, headers=headers)
                 r.raise_for_status()
                 glb_b64 = r.json().get("glb_base64")
                 if glb_b64:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     output.write_bytes(base64.b64decode(glb_b64))
-                    return {"quality": "high_hq", "worker": "remote_hq", "file_bytes": output.stat().st_size}
-        except Exception:
-            pass
+                    return {"quality": "high_hq", "worker": "hunyuan3d_gpu", "file_bytes": output.stat().st_size}
+        except Exception as exc:
+            import logging
+
+            logging.warning("Remote 3D GPU worker failed, falling back to CPU: %s", exc)
 
     side_views: list[tuple[float, Image.Image, Image.Image]] = []
     top_rgb: Image.Image | None = None
