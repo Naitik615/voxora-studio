@@ -36,7 +36,8 @@ def _get_pipelines():
         from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline  # type: ignore
 
         model_id = os.environ.get("HUNYUAN3D_MODEL", "tencent/Hunyuan3D-2mini")
-        _shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(model_id)
+        subfolder = os.environ.get("HUNYUAN3D_SUBFOLDER", "hunyuan3d-dit-v2-mini")
+        _shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(model_id, subfolder=subfolder)
     if _tex_pipe is None and os.environ.get("HUNYUAN3D_TEXTURE", "1") == "1":
         try:
             from hy3dgen.texgen import Hunyuan3DPaintPipeline  # type: ignore
