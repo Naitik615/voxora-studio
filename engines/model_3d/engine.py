@@ -1,4 +1,4 @@
-"""Engine 1: 3D Model Creation, Constrained Gap Completion, and JSON-Only AI Parameter Edit."""
+"""Engine 1: 3D Model Creation (Smooth Marching Cubes + Multi-View Color Projection) and AI Parameter Edit."""
 from __future__ import annotations
 
 import base64
@@ -15,7 +15,7 @@ from PIL import Image, ImageOps
 
 from gateway.core.config import setting
 
-GRID_SIZE = 56  # Sharper CPU resolution while staying fast on Mac & Debian i3
+GRID_SIZE = 96
 
 ANGLE_AZIMUTH = {
     "front": 0.0,
@@ -25,73 +25,178 @@ ANGLE_AZIMUTH = {
 }
 
 
-def _extract_mask_pil(path: Path, size: int = GRID_SIZE) -> tuple[set[tuple[int, int]], Image.Image]:
-    """Segment foreground using rembg (u2netp) if installed, else corner-seeded silhouette."""
-    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB").resize((size, size))
+def _segment_and_center(path: Path, size: int = GRID_SIZE) -> tuple[Image.Image, Image.Image]:
+    """Extract foreground alpha mask (rembg u2netp or corner-seeded), crop to object bbox, and center on square canvas."""
+    orig = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    mask_img: Image.Image | None = None
+
     try:
         from rembg import new_session, remove  # type: ignore
 
         session = new_session("u2netp")
-        rgba = remove(ImageOps.exif_transpose(Image.open(path)).convert("RGB"), session=session).resize((size, size))
+        rgba = remove(orig, session=session)
         alpha = rgba.split()[-1]
-        apix = alpha.load()
-        mask = {(x, y) for y in range(size) for x in range(size) if apix[x, y] > 96}
-        if len(mask) >= size * size * 0.02:
-            return mask, img
+        bbox = alpha.point(lambda p: 255 if p > 96 else 0).getbbox()
+        if bbox and (bbox[2] - bbox[0]) > 12 and (bbox[3] - bbox[1]) > 12:
+            mask_img = alpha
     except Exception:
-        pass
+        mask_img = None
 
-    pix = img.load()
-    corners = [pix[x, y] for x, y in ((0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1))]
-    bg = tuple(sorted(c[i] for c in corners)[2] for i in range(3))
-    raw = [[sum((pix[x, y][i] - bg[i]) ** 2 for i in range(3)) > 44**2 for x in range(size)] for y in range(size)]
+    if mask_img is None:
+        small = orig.resize((96, 96))
+        pix = small.load()
+        corners = [pix[x, y] for x, y in ((0, 0), (95, 0), (0, 95), (95, 95))]
+        bg = tuple(sorted(c[i] for c in corners)[2] for i in range(3))
+        raw = [[sum((pix[x, y][i] - bg[i]) ** 2 for i in range(3)) > 44**2 for x in range(96)] for y in range(96)]
 
-    seen: set[tuple[int, int]] = set()
-    largest: set[tuple[int, int]] = set()
-    for y in range(size):
-        for x in range(size):
-            if not raw[y][x] or (x, y) in seen:
-                continue
-            q = deque([(x, y)])
-            seen.add((x, y))
-            group: set[tuple[int, int]] = set()
-            while q:
-                px, py = q.popleft()
-                group.add((px, py))
-                for nx, ny in ((px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)):
-                    if 0 <= nx < size and 0 <= ny < size and raw[ny][nx] and (nx, ny) not in seen:
-                        seen.add((nx, ny))
-                        q.append((nx, ny))
-            if len(group) > len(largest):
-                largest = group
-    if len(largest) < size * size * 0.02:
-        raise ValueError("Could not separate product from background. Use a plain, evenly lit background.")
-    return largest, img
+        seen: set[tuple[int, int]] = set()
+        largest: set[tuple[int, int]] = set()
+        for y in range(96):
+            for x in range(96):
+                if not raw[y][x] or (x, y) in seen:
+                    continue
+                q = deque([(x, y)])
+                seen.add((x, y))
+                group: set[tuple[int, int]] = set()
+                while q:
+                    px, py = q.popleft()
+                    group.add((px, py))
+                    for nx, ny in ((px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)):
+                        if 0 <= nx < 96 and 0 <= ny < 96 and raw[ny][nx] and (nx, ny) not in seen:
+                            seen.add((nx, ny))
+                            q.append((nx, ny))
+                if len(group) > len(largest):
+                    largest = group
+        if len(largest) < 96 * 96 * 0.02:
+            raise ValueError("Could not separate product from background. Use a plain, evenly lit background.")
+        m = Image.new("L", (96, 96), 0)
+        mp = m.load()
+        for px, py in largest:
+            mp[px, py] = 255
+        mask_img = m.resize(orig.size, Image.Resampling.BILINEAR)
+
+    bin_mask = mask_img.point(lambda p: 255 if p > 96 else 0)
+    bbox = bin_mask.getbbox()
+    if not bbox:
+        raise ValueError("Empty product silhouette.")
+
+    cropped_rgb = orig.crop(bbox)
+    cropped_mask = bin_mask.crop(bbox)
+    w, h = cropped_rgb.size
+    pad = max(w, h)
+    target_inner = int(size * 0.78)
+    new_w = max(1, int(round(w / pad * target_inner)))
+    new_h = max(1, int(round(h / pad * target_inner)))
+
+    rgb_sq = Image.new("RGB", (size, size), (240, 240, 240))
+    mask_sq = Image.new("L", (size, size), 0)
+    ox = (size - new_w) // 2
+    oy = (size - new_h) // 2
+    rgb_sq.paste(cropped_rgb.resize((new_w, new_h), Image.Resampling.BILINEAR), (ox, oy))
+    mask_sq.paste(cropped_mask.resize((new_w, new_h), Image.Resampling.NEAREST), (ox, oy))
+    return mask_sq, rgb_sq
 
 
-def _project_uv(x: float, y: float, z: float, az_deg: float, size: int) -> tuple[int, int]:
-    rad = math.radians(az_deg)
-    u_norm = x * math.cos(rad) + z * math.sin(rad)
-    u = int(round((u_norm + 1.0) * 0.5 * (size - 1)))
-    v = int(round((1.0 - (y + 1.0) * 0.5) * (size - 1)))
-    return max(0, min(size - 1, u)), max(0, min(size - 1, v))
+def _build_smooth_numpy(
+    side_views: list[tuple[float, Image.Image, Image.Image]],
+    top_rgb: Image.Image | None,
+    output: Path,
+    scale: tuple[float, float, float],
+) -> dict[str, Any]:
+    import numpy as np  # type: ignore
+    import trimesh  # type: ignore
+    from scipy.ndimage import binary_closing, gaussian_filter  # type: ignore
+    from skimage.measure import marching_cubes  # type: ignore
 
+    n = GRID_SIZE
+    coords = np.linspace(-1.0, 1.0, n, dtype=np.float32)
+    # Grid axes: [X, Y, Z]
+    X, Y, Z = np.meshgrid(coords, coords, coords, indexing="ij")
+    occ = np.ones((n, n, n), dtype=bool)
+    v_idx = np.clip(np.rint((1.0 - (Y + 1.0) * 0.5) * (n - 1)).astype(np.int32), 0, n - 1)
 
-def _close_small_gaps(occupied: set[tuple[int, int, int]]) -> set[tuple[int, int, int]]:
-    """Constrained shape completion: fill isolated 1-voxel pinholes surrounded by >=5 neighbors."""
-    completed = set(occupied)
-    candidates: set[tuple[int, int, int]] = set()
-    dirs = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
-    for x, y, z in occupied:
-        for dx, dy, dz in dirs:
-            nb = (x + dx, y + dy, z + dz)
-            if nb not in occupied:
-                candidates.add(nb)
-    for x, y, z in candidates:
-        neighbors = sum(1 for dx, dy, dz in dirs if (x + dx, y + dy, z + dz) in occupied)
-        if neighbors >= 5:
-            completed.add((x, y, z))
-    return completed
+    side_arrays: list[tuple[float, np.ndarray, np.ndarray]] = []
+    for az, mask_img, rgb_img in side_views:
+        m_arr = np.asarray(mask_img, dtype=np.uint8) > 96
+        r_arr = np.asarray(rgb_img, dtype=np.uint8)
+        rad = math.radians(az)
+        u_norm = X * math.cos(rad) + Z * math.sin(rad)
+        u_idx = np.clip(np.rint((u_norm + 1.0) * 0.5 * (n - 1)).astype(np.int32), 0, n - 1)
+        occ &= m_arr[v_idx, u_idx]
+        side_arrays.append((az, m_arr, r_arr))
+
+    if int(occ.sum()) < 120:
+        raise ValueError("The angled silhouettes did not overlap enough to form a 3D model.")
+
+    # Constrained gap completion (1-voxel morphological closing) + gentle Gaussian smoothing for Marching Cubes
+    occ = binary_closing(occ, iterations=1)
+    padded = np.pad(occ.astype(np.float32), 1, mode="constant", constant_values=0.0)
+    field = gaussian_filter(padded, sigma=0.9)
+
+    verts, faces, normals, _ = marching_cubes(field, level=0.45)
+    # Normalize vertices from [1, n] back to [-1, 1]
+    verts = (verts - 1.0) / (n - 1) * 2.0 - 1.0
+    verts[:, 0] *= scale[0]
+    verts[:, 1] *= scale[1]
+    verts[:, 2] *= scale[2]
+
+    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    trimesh.smoothing.filter_taubin(mesh, iterations=6)
+    mesh.fix_normals()
+
+    v_pos = mesh.vertices
+    v_norm = mesh.vertex_normals
+    v_colors = np.zeros((len(v_pos), 4), dtype=np.uint8)
+    v_colors[:, 3] = 255
+
+    top_arr = np.asarray(top_rgb, dtype=np.uint8) if top_rgb is not None else None
+    cam_dirs = [(-math.sin(math.radians(az)), -math.cos(math.radians(az))) for az, _, _ in side_arrays]
+
+    for i in range(len(v_pos)):
+        px, py, pz = v_pos[i]
+        nx, ny, nz = v_norm[i]
+        if top_arr is not None and ny > 0.65:
+            tx = max(0, min(n - 1, int(round((px / scale[0] + 1.0) * 0.5 * (n - 1)))))
+            tz = max(0, min(n - 1, int(round((pz / scale[2] + 1.0) * 0.5 * (n - 1)))))
+            v_colors[i, :3] = top_arr[tz, tx]
+            continue
+
+        # Normal-weighted blend across top 2 closest camera angles
+        weights = []
+        for idx, (az, _, r_arr) in enumerate(side_arrays):
+            dx, dz = cam_dirs[idx]
+            dot = max(0.02, dx * nx + dz * nz)
+            weights.append((dot, az, r_arr))
+        weights.sort(key=lambda t: t[0], reverse=True)
+
+        w_sum = 0.0
+        r_acc = g_acc = b_acc = 0.0
+        for dot, az, r_arr in weights[:2]:
+            rad = math.radians(az)
+            u_norm = (px / scale[0]) * math.cos(rad) + (pz / scale[2]) * math.sin(rad)
+            u = max(0, min(n - 1, int(round((u_norm + 1.0) * 0.5 * (n - 1)))))
+            v = max(0, min(n - 1, int(round((1.0 - (py / scale[1] + 1.0) * 0.5) * (n - 1)))))
+            cr, cg, cb = r_arr[v, u]
+            r_acc += float(cr) * dot
+            g_acc += float(cg) * dot
+            b_acc += float(cb) * dot
+            w_sum += dot
+        v_colors[i, :3] = [int(r_acc / w_sum), int(g_acc / w_sum), int(b_acc / w_sum)]
+
+    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=v_colors)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = output.with_suffix(".glb.tmp")
+    mesh.export(tmp, file_type="glb")
+    tmp.replace(output)
+
+    return {
+        "quality": "smooth_multi_view" if len(side_views) >= 4 else "rough_smooth",
+        "worker": "cpu_marching_cubes",
+        "views_used": len(side_views) + (1 if top_rgb else 0),
+        "vertices": len(mesh.vertices),
+        "faces": len(mesh.faces),
+        "file_bytes": output.stat().st_size,
+    }
 
 
 def build_glb_from_views(
@@ -99,7 +204,7 @@ def build_glb_from_views(
     output: Path,
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0),
 ) -> dict[str, Any]:
-    """Build a multi-view vertex-colored .glb with constrained gap/color completion (or remote HQ/GPU)."""
+    """Build a smooth vertex-colored .glb (or delegate to optional HQ/GPU worker)."""
     hq_url = setting("MODEL_3D_HQ_URL") or setting("MODEL_3D_GPU_URL")
     if hq_url:
         try:
@@ -126,18 +231,17 @@ def build_glb_from_views(
                     output.write_bytes(base64.b64decode(glb_b64))
                     return {"quality": "high_hq", "worker": "remote_hq", "file_bytes": output.stat().st_size}
         except Exception:
-            pass  # Fall back cleanly to CPU builder if HQ worker is offline
+            pass
 
-    side_views: list[tuple[float, set[tuple[int, int]], Any]] = []
-    top_pixels: list[Any] = []
+    side_views: list[tuple[float, Image.Image, Image.Image]] = []
+    top_rgb: Image.Image | None = None
 
     for v in views:
         ang = str(v.get("angle", "other"))
         elev = v.get("elevation_deg")
         is_top = ang == "top" or (elev is not None and float(elev) > 55)
         if is_top:
-            _, top_img = _extract_mask_pil(Path(v["path"]), GRID_SIZE)
-            top_pixels.append(top_img.load())
+            _, top_rgb = _segment_and_center(Path(v["path"]), GRID_SIZE)
             continue
 
         az = v.get("azimuth_deg")
@@ -151,130 +255,13 @@ def build_glb_from_views(
                     continue
             else:
                 continue
-        mask, img = _extract_mask_pil(Path(v["path"]), GRID_SIZE)
-        side_views.append((float(az) % 360.0, mask, img.load()))
+        mask_img, rgb_img = _segment_and_center(Path(v["path"]), GRID_SIZE)
+        side_views.append((float(az) % 360.0, mask_img, rgb_img))
 
     if len(side_views) < 2:
         raise ValueError("Provide at least 2 angled views (e.g. front + side, or guided AI capture).")
 
-    occupied: set[tuple[int, int, int]] = set()
-    for y_idx in range(GRID_SIZE):
-        ny = (y_idx + 0.5) / GRID_SIZE * 2.0 - 1.0
-        for x_idx in range(GRID_SIZE):
-            nx = (x_idx + 0.5) / GRID_SIZE * 2.0 - 1.0
-            for z_idx in range(GRID_SIZE):
-                nz = (z_idx + 0.5) / GRID_SIZE * 2.0 - 1.0
-                if all(_project_uv(nx, ny, nz, az, GRID_SIZE) in mask for az, mask, _ in side_views):
-                    occupied.add((x_idx, y_idx, z_idx))
-
-    if len(occupied) < 60:
-        raise ValueError("The angled silhouettes did not overlap enough to form a 3D model.")
-
-    occupied = _close_small_gaps(occupied)
-
-    faces = [
-        ((0, 0, -1), [(0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)], (0.0, 0.0, -1.0)),
-        ((0, 0, 1), [(1, 0, 1), (1, 1, 1), (0, 1, 1), (0, 0, 1)], (0.0, 0.0, 1.0)),
-        ((-1, 0, 0), [(0, 0, 1), (0, 1, 1), (0, 1, 0), (0, 0, 0)], (-1.0, 0.0, 0.0)),
-        ((1, 0, 0), [(1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)], (1.0, 0.0, 0.0)),
-        ((0, 1, 0), [(0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)], (0.0, 1.0, 0.0)),
-        ((0, -1, 0), [(0, 0, 1), (0, 0, 0), (1, 0, 0), (1, 0, 1)], (0.0, -1.0, 0.0)),
-    ]
-
-    sx, sy, sz = scale
-    positions: list[float] = []
-    colors: list[float] = []
-    indices: list[int] = []
-
-    for x, y, z in occupied:
-        cx = (x + 0.5) / GRID_SIZE * 2.0 - 1.0
-        cy = (y + 0.5) / GRID_SIZE * 2.0 - 1.0
-        cz = (z + 0.5) / GRID_SIZE * 2.0 - 1.0
-        for (dx, dy, dz), corners, (nx_f, ny_f, nz_f) in faces:
-            if (x + dx, y + dy, z + dz) in occupied:
-                continue
-
-            if ny_f > 0.5 and top_pixels:
-                tx = max(0, min(GRID_SIZE - 1, x))
-                tz = max(0, min(GRID_SIZE - 1, z))
-                rgb = top_pixels[0][tx, tz]
-            else:
-                # Normal-weighted blend across top 2 closest views for smooth seam completion
-                scored = sorted(
-                    side_views,
-                    key=lambda item: (-math.sin(math.radians(item[0])) * nx_f - math.cos(math.radians(item[0])) * nz_f),
-                    reverse=True,
-                )
-                w_sum = 0.0
-                r_acc = g_acc = b_acc = 0.0
-                for az, _, pix in scored[:2]:
-                    dot = max(0.05, -math.sin(math.radians(az)) * nx_f - math.cos(math.radians(az)) * nz_f)
-                    u, v = _project_uv(cx, cy, cz, az, GRID_SIZE)
-                    cr, cg, cb = pix[u, v]
-                    r_acc += cr * dot
-                    g_acc += cg * dot
-                    b_acc += cb * dot
-                    w_sum += dot
-                rgb = (int(r_acc / w_sum), int(g_acc / w_sum), int(b_acc / w_sum))
-
-            base = len(positions) // 3
-            for ox, oy, oz in corners:
-                px = ((x + ox) / GRID_SIZE * 2.0 - 1.0) * sx
-                py = ((y + oy) / GRID_SIZE * 2.0 - 1.0) * sy
-                pz = ((z + oz) / GRID_SIZE * 2.0 - 1.0) * sz
-                positions.extend((px, py, pz))
-                colors.extend(c / 255.0 for c in rgb)
-            indices.extend((base, base + 1, base + 2, base, base + 2, base + 3))
-
-    bpos = struct.pack("<" + "f" * len(positions), *positions)
-    bcol = struct.pack("<" + "f" * len(colors), *colors)
-    bind = struct.pack("<" + "I" * len(indices), *indices)
-    binary = bpos + bcol + bind
-    while len(binary) % 4:
-        binary += b"\0"
-
-    gltf = {
-        "asset": {"version": "2.0", "generator": "Voxora Engine 1 (model_3d)"},
-        "extensionsUsed": ["KHR_materials_unlit"],
-        "buffers": [{"byteLength": len(binary)}],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": len(bpos), "target": 34962},
-            {"buffer": 0, "byteOffset": len(bpos), "byteLength": len(bcol), "target": 34962},
-            {"buffer": 0, "byteOffset": len(bpos) + len(bcol), "byteLength": len(bind), "target": 34963},
-        ],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": len(positions) // 3, "type": "VEC3", "min": [-sx, -sy, -sz], "max": [sx, sy, sz]},
-            {"bufferView": 1, "componentType": 5126, "count": len(colors) // 3, "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5125, "count": len(indices), "type": "SCALAR"},
-        ],
-        "materials": [{"doubleSided": True, "extensions": {"KHR_materials_unlit": {}}}],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2, "material": 0}]}],
-        "nodes": [{"mesh": 0}],
-        "scenes": [{"nodes": [0]}],
-        "scene": 0,
-    }
-    blob = json.dumps(gltf, separators=(",", ":")).encode()
-    while len(blob) % 4:
-        blob += b" "
-    total = 12 + 8 + len(blob) + 8 + len(binary)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    tmp = output.with_suffix(".tmp")
-    with tmp.open("wb") as f:
-        f.write(struct.pack("<4sII", b"glTF", 2, total))
-        f.write(struct.pack("<I4s", len(blob), b"JSON"))
-        f.write(blob)
-        f.write(struct.pack("<I4s", len(binary), b"BIN\0"))
-        f.write(binary)
-    tmp.replace(output)
-
-    return {
-        "quality": "multi_view" if len(side_views) >= 4 else "rough",
-        "worker": "cpu_hull_completed",
-        "views_used": len(side_views) + len(top_pixels),
-        "voxels": len(occupied),
-        "faces": len(indices) // 6,
-        "file_bytes": output.stat().st_size,
-    }
+    return _build_smooth_numpy(side_views, top_rgb, output, scale)
 
 
 def apply_ai_edit(glb_path: Path, instruction: str) -> dict[str, Any]:
