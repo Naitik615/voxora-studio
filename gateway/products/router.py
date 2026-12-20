@@ -274,14 +274,19 @@ async def upload_capture_photo(
     azimuth_deg: float | None = Form(None),
     elevation_deg: float | None = Form(None),
 ):
+    from engines.storyboard_chat.engine import audit_capture_next_step
+
     with db() as c:
         row = c.execute(
-            "SELECT product_id, user_id, status FROM voxora_v2.capture_sessions WHERE token=%s AND expires_at>now()",
+            """SELECT cs.product_id, cs.user_id, p.name, p.description
+               FROM voxora_v2.capture_sessions cs
+               JOIN voxora_v2.products p ON p.id=cs.product_id
+               WHERE cs.token=%s AND cs.expires_at>now()""",
             (token,),
         ).fetchone()
     if not row:
         raise HTTPException(404, "Capture session expired.")
-    pid, uid, _ = row
+    pid, uid, prod_name, prod_desc = row
     raw = await file.read(25 * 1024 * 1024 + 1)
     saved = _save_photo(uid, pid, raw, file.filename or f"{angle}.jpg", angle, azimuth_deg, elevation_deg)
     with db() as c:
@@ -289,7 +294,15 @@ async def upload_capture_photo(
             "UPDATE voxora_v2.capture_sessions SET captured_count=captured_count+1 WHERE token=%s",
             (token,),
         )
-    return saved
+        angles = [
+            r[0]
+            for r in c.execute(
+                "SELECT angle FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at",
+                (pid,),
+            ).fetchall()
+        ]
+    guidance = audit_capture_next_step(prod_name, prod_desc, angles, raw)
+    return {"saved": saved, "guidance": guidance}
 
 
 @router.post("/capture/{token}/complete")

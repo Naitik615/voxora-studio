@@ -141,6 +141,64 @@ def plan_capture_from_first_photo(name: str, description: str, image_bytes: byte
         return fallback
 
 
+def audit_capture_next_step(
+    name: str,
+    description: str,
+    captured_angles: list[str],
+    latest_image_bytes: bytes,
+) -> dict[str, Any]:
+    """Inspect the latest captured photo + angles so far and guide the user to the next missing view."""
+    if len(captured_angles) >= 6:
+        return {
+            "ready": True,
+            "detected_angle": captured_angles[-1],
+            "next_instruction": "✓ Great coverage! Tap Finish to build your 3D model.",
+            "remaining": 0,
+        }
+
+    if not setting("VELONA_API_KEY"):
+        next_map = {
+            1: ("→ Rotate product 90° (or move right) for the side profile", 3),
+            2: ("↻ Rotate product 180° (or move behind) for the back view", 2),
+            3: ("← Show the opposite side profile", 1),
+            4: ("↑ Hold camera above looking down for Top view", 0),
+        }
+        hint, rem = next_map.get(len(captured_angles), ("✓ Tap Finish to build!", 0))
+        return {"ready": rem == 0, "detected_angle": captured_angles[-1], "next_instruction": hint, "remaining": rem}
+
+    b64 = base64.b64encode(latest_image_bytes).decode("ascii")
+    prompt = (
+        f"Product: {name} ({description})\n"
+        f"Angles captured so far: {captured_angles}\n"
+        "Look at this latest photo. Identify what angle it shows and tell the user in 1 short instruction "
+        "(with an arrow like →, ↻, ↑) how to rotate the object on the table/hand OR move the camera for the most important missing angle. "
+        "If 4+ distinct views (front/sides/back/top) are covered, set ready=true.\n"
+        'Return ONLY valid JSON: {"detected_angle": string, "ready": boolean, "remaining": number, "next_instruction": string}'
+    )
+    try:
+        raw = _complete(
+            "You are a 3D capture assistant guiding a user holding or placing a product. Output ONLY valid JSON.",
+            [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
+            300,
+        )
+        res = _parse_json(raw)
+        if isinstance(res, dict) and res.get("next_instruction"):
+            return {
+                "ready": bool(res.get("ready", False)) and len(captured_angles) >= 4,
+                "detected_angle": str(res.get("detected_angle", captured_angles[-1]))[:30],
+                "remaining": max(0, min(8, int(res.get("remaining", max(0, 5 - len(captured_angles)))))),
+                "next_instruction": str(res["next_instruction"])[:120],
+            }
+    except Exception:
+        pass
+    return {
+        "ready": len(captured_angles) >= 5,
+        "detected_angle": captured_angles[-1],
+        "next_instruction": "→ Rotate product slightly or move to the next uncovered side",
+        "remaining": max(0, 5 - len(captured_angles)),
+    }
+
+
 def compute_understanding(brief: dict, existing_slots: dict) -> tuple[dict, int]:
     slots = dict(existing_slots or {})
     if brief.get("video_type"):

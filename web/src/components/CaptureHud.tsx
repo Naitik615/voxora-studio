@@ -152,17 +152,18 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       form.append('azimuth_deg', String(Math.round(shot.azimuth_deg)));
       form.append('elevation_deg', String(Math.round(shot.elevation_deg)));
       const res = await fetch(apiUrl(`/capture/${token}/photos`), { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) setUploaded((u) => u + 1);
 
       const nextIdx = idx + 1;
       shotIdxRef.current = nextIdx;
       setShotIndex(nextIdx);
-      if (nextIdx >= activePlan.shots.length) {
+      if (data?.guidance?.ready || nextIdx >= activePlan.shots.length) {
         await fetch(apiUrl(`/capture/${token}/complete`), { method: 'POST' });
         setDone(true);
         setArrowHint('✓ All AI-planned angles captured!');
       } else {
-        setArrowHint(activePlan.shots[nextIdx].instruction);
+        setArrowHint(data?.guidance?.next_instruction || activePlan.shots[nextIdx].instruction);
       }
     } finally {
       busySnapRef.current = false;
