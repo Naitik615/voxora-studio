@@ -183,8 +183,7 @@ def _build_smooth_numpy(
             w_sum += dot
         v_colors[i, :3] = [int(r_acc / w_sum), int(g_acc / w_sum), int(b_acc / w_sum)]
 
-    mat = trimesh.visual.material.PBRMaterial(roughnessFactor=0.92, metallicFactor=0.0)
-    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=v_colors, material=mat)
+    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=v_colors)
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = output.with_suffix(".glb.tmp")
     mesh.export(tmp, file_type="glb")
