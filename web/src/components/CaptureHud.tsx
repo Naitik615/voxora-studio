@@ -16,24 +16,23 @@ type CapturePlan = {
   shots: PlannedShot[];
 };
 
-function computeSharpness(data: Uint8ClampedArray, w: number, h: number): number {
-  let sum = 0;
+function frameStats(data: Uint8ClampedArray, prev: Uint8ClampedArray | null, w: number, h: number) {
+  let lapSum = 0;
+  let diffSum = 0;
   let count = 0;
   for (let y = 1; y < h - 1; y += 2) {
     for (let x = 1; x < w - 1; x += 2) {
       const idx = (y * w + x) * 4;
       const c = data[idx];
-      const lap = Math.abs(4 * c - data[idx - 4] - data[idx + 4] - data[idx - w * 4] - data[idx + w * 4]);
-      sum += lap;
+      lapSum += Math.abs(4 * c - data[idx - 4] - data[idx + 4] - data[idx - w * 4] - data[idx + w * 4]);
+      if (prev) diffSum += Math.abs(c - prev[idx]);
       count++;
     }
   }
-  return count ? sum / count : 0;
-}
-
-function angleDiff(a: number, b: number): number {
-  const d = Math.abs(((a - b + 180) % 360 + 360) % 360 - 180);
-  return d;
+  return {
+    sharpness: count ? lapSum / count : 0,
+    motion: prev && count ? diffSum / count : 99,
+  };
 }
 
 export function CaptureHud({ token, onExit }: { token: string; onExit?: () => void }) {
@@ -42,18 +41,19 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [productName, setProductName] = useState('Product');
   const [started, setStarted] = useState(false);
   const [planning, setPlanning] = useState(false);
+  const [snapping, setSnapping] = useState(false);
   const [plan, setPlan] = useState<CapturePlan | null>(null);
   const [shotIndex, setShotIndex] = useState(0);
   const [arrowHint, setArrowHint] = useState('Tap Start Guided Camera to take Shot #1');
   const [uploaded, setUploaded] = useState(0);
   const [done, setDone] = useState(false);
 
-  const yawRef = useRef<number>(0);
-  const baseYawRef = useRef<number | null>(null);
-  const betaRef = useRef<number>(45);
-  const busySnapRef = useRef(false);
+  const busyRef = useRef(false);
   const planRef = useRef<CapturePlan | null>(null);
   const shotIdxRef = useRef(0);
+  const prevFrameRef = useRef<Uint8ClampedArray | null>(null);
+  const sawMotionRef = useRef(false);
+  const steadyTicksRef = useRef(0);
 
   useEffect(() => {
     api<{ product_name: string }>(`/capture/${token}`)
@@ -63,12 +63,6 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
   async function startCamera() {
     try {
-      const devOrient = window.DeviceOrientationEvent as unknown as {
-        requestPermission?: () => Promise<'granted' | 'denied'>;
-      };
-      if (typeof devOrient?.requestPermission === 'function') {
-        await devOrient.requestPermission().catch(() => 'denied');
-      }
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
@@ -78,24 +72,11 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         await videoRef.current.play();
       }
       setStarted(true);
-      setArrowHint('Center the product for Shot #1 (Front Hero)');
+      setArrowHint('Center the product and tap Capture Shot #1');
     } catch {
       setArrowHint('Camera permission denied or HTTPS required.');
     }
   }
-
-  useEffect(() => {
-    if (!started) return;
-    const onOrient = (e: DeviceOrientationEvent) => {
-      if (e.alpha != null) {
-        if (baseYawRef.current === null) baseYawRef.current = e.alpha;
-        yawRef.current = (e.alpha - baseYawRef.current + 360) % 360;
-      }
-      if (e.beta != null) betaRef.current = e.beta;
-    };
-    window.addEventListener('deviceorientation', onOrient);
-    return () => window.removeEventListener('deviceorientation', onOrient);
-  }, [started]);
 
   async function captureFrameBlob(): Promise<Blob | null> {
     if (!videoRef.current || !canvasRef.current) return null;
@@ -110,10 +91,10 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   }
 
   async function captureInitialAndPlan() {
-    if (busySnapRef.current || planRef.current) return;
-    busySnapRef.current = true;
+    if (busyRef.current || planRef.current) return;
+    busyRef.current = true;
     setPlanning(true);
-    setArrowHint('Analyzing product to plan exact angles…');
+    setArrowHint('Analyzing Shot #1…');
     try {
       const blob = await captureFrameBlob();
       if (!blob) return;
@@ -127,24 +108,42 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       setPlan(data.plan);
       shotIdxRef.current = 0;
       setShotIndex(0);
-      setArrowHint(data.plan.shots[0]?.instruction || 'Move to next angle');
+      sawMotionRef.current = false;
+      steadyTicksRef.current = 0;
+      setArrowHint(data.plan.shots[0]?.instruction || 'Rotate product or move to next angle, then hold steady');
     } catch {
-      setArrowHint('Could not analyze Shot #1 — tap Snap to retry.');
+      setArrowHint('Could not upload Shot #1 — tap to retry.');
     } finally {
       setPlanning(false);
-      busySnapRef.current = false;
+      busyRef.current = false;
     }
+  }
+
+  async function finishNow() {
+    await fetch(apiUrl(`/capture/${token}/complete`), { method: 'POST' }).catch(() => {});
+    setDone(true);
+    setArrowHint('✓ Photos sent! You can close this tab and continue on your computer.');
   }
 
   async function snapCurrentPlannedShot() {
     const activePlan = planRef.current;
     const idx = shotIdxRef.current;
-    if (!activePlan || idx >= activePlan.shots.length || busySnapRef.current) return;
-    busySnapRef.current = true;
+    if (!activePlan || idx >= activePlan.shots.length || busyRef.current) return;
+    busyRef.current = true;
+    setSnapping(true);
     try {
       const shot = activePlan.shots[idx];
       const blob = await captureFrameBlob();
       if (!blob) return;
+
+      const nextIdx = idx + 1;
+      shotIdxRef.current = nextIdx;
+      setShotIndex(nextIdx);
+      sawMotionRef.current = false;
+      steadyTicksRef.current = 0;
+      if (nextIdx < activePlan.shots.length) {
+        setArrowHint(activePlan.shots[nextIdx].instruction);
+      }
 
       const form = new FormData();
       form.append('file', blob, `${shot.label}.jpg`);
@@ -155,50 +154,49 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       const data = await res.json().catch(() => ({}));
       if (res.ok) setUploaded((u) => u + 1);
 
-      const nextIdx = idx + 1;
-      shotIdxRef.current = nextIdx;
-      setShotIndex(nextIdx);
       if (data?.guidance?.ready || nextIdx >= activePlan.shots.length) {
-        await fetch(apiUrl(`/capture/${token}/complete`), { method: 'POST' });
-        setDone(true);
-        setArrowHint('✓ All AI-planned angles captured!');
-      } else {
-        setArrowHint(data?.guidance?.next_instruction || activePlan.shots[nextIdx].instruction);
+        await finishNow();
+      } else if (data?.guidance?.next_instruction) {
+        setArrowHint(data.guidance.next_instruction);
       }
     } finally {
-      busySnapRef.current = false;
+      setSnapping(false);
+      busyRef.current = false;
     }
   }
 
   useEffect(() => {
     if (!started || done || !plan) return;
     const probe = document.createElement('canvas');
-    probe.width = 160;
-    probe.height = 120;
+    probe.width = 120;
+    probe.height = 90;
     const pctx = probe.getContext('2d');
 
     const timer = setInterval(async () => {
-      if (!videoRef.current || !pctx || busySnapRef.current) return;
+      if (!videoRef.current || !pctx || busyRef.current) return;
       const activePlan = planRef.current;
       const idx = shotIdxRef.current;
       if (!activePlan || idx >= activePlan.shots.length) return;
 
-      pctx.drawImage(videoRef.current, 0, 0, 160, 120);
-      const sharp = computeSharpness(pctx.getImageData(0, 0, 160, 120).data, 160, 120);
-      if (sharp < 7) {
-        setArrowHint(`Hold steady (${activePlan.shots[idx].label}) — blurry`);
+      pctx.drawImage(videoRef.current, 0, 0, 120, 90);
+      const curr = new Uint8ClampedArray(pctx.getImageData(0, 0, 120, 90).data);
+      const { sharpness, motion } = frameStats(curr, prevFrameRef.current, 120, 90);
+      prevFrameRef.current = curr;
+
+      // Wait for user to rotate/move product (motion > 7), then auto-snap when held steady (motion < 3.5) and sharp
+      if (motion > 7) {
+        sawMotionRef.current = true;
+        steadyTicksRef.current = 0;
         return;
       }
 
-      const target = activePlan.shots[idx];
-      const yawOk = angleDiff(yawRef.current, target.azimuth_deg) <= 22;
-      const topTarget = target.elevation_deg >= 60;
-      const elevOk = !topTarget || betaRef.current < 24;
-
-      if (yawOk && elevOk) {
-        await snapCurrentPlannedShot();
+      if (sawMotionRef.current && motion < 3.5 && sharpness >= 5.5) {
+        steadyTicksRef.current += 1;
+        if (steadyTicksRef.current >= 3) {
+          await snapCurrentPlannedShot();
+        }
       } else {
-        setArrowHint(`${target.instruction}${target.distance === 'macro' ? ' (Move closer · Macro)' : ''}`);
+        steadyTicksRef.current = 0;
       }
     }, 350);
 
@@ -240,7 +238,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
           {done ? '✓ All angles uploaded! You can close this tab and continue on your computer.' : arrowHint}
         </div>
 
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
           {!started ? (
             <button className="primary" onClick={startCamera}>
               Start Guided Camera
@@ -250,9 +248,16 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
               {planning ? 'AI Planning Angles…' : 'Capture Shot #1 & Plan Angles'}
             </button>
           ) : !done ? (
-            <button className="primary" onClick={snapCurrentPlannedShot}>
-              Snap: {plan.shots[shotIndex]?.label || 'Next'}
-            </button>
+            <>
+              <button className="primary" disabled={snapping} onClick={snapCurrentPlannedShot}>
+                {snapping ? 'Uploading…' : `Snap: ${plan.shots[shotIndex]?.label || 'Next'}`}
+              </button>
+              {uploaded >= 1 && (
+                <button className="secondary" disabled={snapping} onClick={finishNow}>
+                  Finish ({uploaded})
+                </button>
+              )}
+            </>
           ) : (
             <div style={{ textAlign: 'center', fontSize: 13, color: '#e2e8f0' }}>
               <strong>Scan complete ({uploaded} photos sent to studio)</strong>
