@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { apiUrl } from '../api';
 
@@ -22,26 +23,32 @@ export function ModelViewer({
     setStatus('loading');
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#f1f2f7');
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 100);
+    scene.background = new THREE.Color('#f4f5f9');
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 100);
     camera.position.set(2.2, 1.4, 2.8);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
     host.appendChild(renderer.domElement);
+
+    // Studio HDRI reflections so gold, silver, and UV-textured surfaces look rich and dimensional
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    scene.add(new THREE.AmbientLight(0xffffff, 1.6));
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xc8cdd8, 0.9));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.6);
+    controls.autoRotate = !dots;
+    controls.autoRotateSpeed = 1.4;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xd8dce8, 0.7));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
     keyLight.position.set(3, 5, 4);
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xffffff, 0.4);
-    fillLight.position.set(-4, -2, -4);
-    scene.add(fillLight);
 
     let disposed = false;
     const url = `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`;
@@ -53,8 +60,8 @@ export function ModelViewer({
       const size = box.getSize(new THREE.Vector3());
       const maxDim = Math.max(size.x, size.y, size.z, 0.2);
       obj.position.sub(center);
-      const dist = maxDim * 1.85;
-      camera.position.set(dist * 0.75, dist * 0.5, dist);
+      const dist = maxDim * 1.8;
+      camera.position.set(dist * 0.75, dist * 0.48, dist);
       controls.target.set(0, 0, 0);
       controls.update();
     }
@@ -86,11 +93,15 @@ export function ModelViewer({
               });
             } else {
               gltf.scene.traverse((obj) => {
-                if (obj instanceof THREE.Mesh && obj.geometry.getAttribute('color')) {
-                  obj.material = new THREE.MeshBasicMaterial({
-                    vertexColors: true,
-                    side: THREE.DoubleSide,
-                  });
+                if (obj instanceof THREE.Mesh) {
+                  if (obj.geometry.getAttribute('color') && !(obj.material as THREE.MeshStandardMaterial)?.map) {
+                    obj.material = new THREE.MeshBasicMaterial({
+                      vertexColors: true,
+                      side: THREE.DoubleSide,
+                    });
+                  } else if (obj.material && 'side' in obj.material) {
+                    (obj.material as THREE.Material).side = THREE.DoubleSide;
+                  }
                 }
               });
               group.add(gltf.scene);
@@ -126,6 +137,8 @@ export function ModelViewer({
       disposed = true;
       cancelAnimationFrame(frame);
       controls.dispose();
+      envTex.dispose();
+      pmrem.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
@@ -137,6 +150,7 @@ export function ModelViewer({
     <div>
       <div className="model-view" ref={mount} aria-label="3D Product Model Viewer" />
       {status === 'loading' && <small className="hint">Loading 3D preview…</small>}
+      {status === 'ready' && <small className="hint">Drag to rotate · Scroll to zoom · UV-textured 3D preview</small>}
       {status === 'error' && <small className="hint">Could not load 3D model yet.</small>}
     </div>
   );
