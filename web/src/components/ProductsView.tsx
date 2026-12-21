@@ -238,7 +238,7 @@ function ProductCard({
         <button className="secondary" disabled={busy || photos.length === 0} onClick={analyze}>
           Analyze with AI
         </button>
-        <button className="primary" disabled={busy || photos.length < 4 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
+        <button className="primary" disabled={busy || photos.length === 0 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
           {['queued', 'running'].includes(modelJob.state) ? 'Building 3D (RealityKit)…' : 'Build 3D Model'}
         </button>
       </div>
