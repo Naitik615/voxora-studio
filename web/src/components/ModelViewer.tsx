@@ -29,18 +29,17 @@ export function ModelViewer({
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.45;
+    renderer.toneMapping = THREE.NoToneMapping;
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    scene.add(new THREE.AmbientLight(0xffffff, 2.2));
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xd8dce8, 1.8));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.05));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa0b0, 0.55));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.35);
     keyLight.position.set(3, 5, 4);
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.25);
     fillLight.position.set(-4, -2, -4);
     scene.add(fillLight);
 
