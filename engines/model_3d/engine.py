@@ -31,7 +31,7 @@ def _get_rembg_session():
 
 
 def _prepare_clean_photo(src: Path, dst: Path) -> None:
-    """Isolate product from background and suppress border-connected hand/fingers before RealityKit."""
+    """Keep original background texture for RealityKit camera tracking unless a hand/fingers are detected."""
     with Image.open(src) as im:
         rgb = ImageOps.exif_transpose(im).convert("RGB")
 
@@ -40,32 +40,31 @@ def _prepare_clean_photo(src: Path, dst: Path) -> None:
         from rembg import remove  # type: ignore
         from scipy.ndimage import binary_dilation, label  # type: ignore
 
-        rgba = remove(rgb, session=_get_rembg_session())
-        arr = np.array(rgba)
-        fg = arr[:, :, 3] > 80
-
-        # Detect skin-tone pixels (YCbCr) that are connected to the image border (hands/fingers holding item)
         ycbcr = np.array(rgb.convert("YCbCr"))
         cb = ycbcr[:, :, 1]
         cr = ycbcr[:, :, 2]
-        skin = fg & (cb >= 77) & (cb <= 127) & (cr >= 133) & (cr <= 173)
+        skin = (cb >= 77) & (cb <= 127) & (cr >= 133) & (cr <= 173)
 
         labeled, num = label(skin)
+        hand_found = False
+        hand_mask = None
         if num > 0:
             border_ids = set(np.unique(labeled[0, :])) | set(np.unique(labeled[-1, :])) | set(np.unique(labeled[:, 0])) | set(np.unique(labeled[:, -1]))
             border_ids.discard(0)
             if border_ids:
-                hand_mask = np.isin(labeled, list(border_ids))
-                # Only suppress if border-connected skin is a substantial hand/finger region (>3% of image)
-                if int(hand_mask.sum()) > rgb.width * rgb.height * 0.03:
-                    hand_mask = binary_dilation(hand_mask, iterations=3)
-                    arr[:, :, 3] = np.where(hand_mask, 0, arr[:, :, 3])
+                candidate = np.isin(labeled, list(border_ids))
+                if int(candidate.sum()) > rgb.width * rgb.height * 0.04:
+                    hand_found = True
+                    hand_mask = binary_dilation(candidate, iterations=3)
 
-        # Composite onto clean neutral studio background so RealityKit tracks only the jewelry/product
-        bg = Image.new("RGB", rgb.size, (242, 242, 246))
-        bg.paste(Image.fromarray(arr), mask=Image.fromarray(arr[:, :, 3]))
-        bg.save(dst, format="JPEG", quality=95)
-        return
+        if hand_found and hand_mask is not None:
+            rgba = remove(rgb, session=_get_rembg_session())
+            arr = np.array(rgba)
+            arr[:, :, 3] = np.where(hand_mask, 0, arr[:, :, 3])
+            bg = Image.new("RGB", rgb.size, (242, 242, 246))
+            bg.paste(Image.fromarray(arr), mask=Image.fromarray(arr[:, :, 3]))
+            bg.save(dst, format="JPEG", quality=95)
+            return
     except Exception:
         pass
 
