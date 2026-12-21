@@ -46,7 +46,9 @@ def run_build_3d(
     }
     with httpx.Client(timeout=240) as client:
         r = client.post(f"{base}/model_3d/build", json=payload, headers=_headers())
-        r.raise_for_status()
+        if r.status_code >= 400:
+            detail = r.json().get("detail") if "application/json" in r.headers.get("content-type", "") else r.text
+            raise RuntimeError(detail or f"Mac Engine Server returned {r.status_code}")
         data = r.json()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(base64.b64decode(data["glb_base64"]))
