@@ -225,7 +225,9 @@ function ProductCard({
                 <option value="left">left</option>
                 <option value="top">top</option>
                 <option value="other">other</option>
-                {p.angle.startsWith('orbit_') && <option value={p.angle}>{p.angle}</option>}
+                {!['front', 'right', 'back', 'left', 'top', 'other'].includes(p.angle) && (
+                  <option value={p.angle}>{p.angle}</option>
+                )}
               </select>
             </div>
           ))}
