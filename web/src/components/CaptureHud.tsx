@@ -19,7 +19,17 @@ function angleDelta(a: number, b: number): number {
   return Math.abs((((a - b + 180) % 360) + 360) % 360 - 180);
 }
 
-const TARGET_SHOTS = 20;
+const MAX_SHOTS = 24;
+const VIEW_KEYS = ['front', 'right', 'back', 'left', 'top'] as const;
+
+type CoverageResult = {
+  total_frames: number;
+  coverage_pct: number;
+  covered_views: string[];
+  missing_views: string[];
+  ready: boolean;
+  instruction: string;
+};
 
 export function CaptureHud({ token, onExit }: { token: string; onExit?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -28,14 +38,21 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [cameraReady, setCameraReady] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [uploaded, setUploaded] = useState(0);
+  const [coveragePct, setCoveragePct] = useState(0);
+  const [coveredViews, setCoveredViews] = useState<string[]>([]);
+  const [analyzing, setAnalyzing] = useState(false);
   const [done, setDone] = useState(false);
   const [hint, setHint] = useState('Place item on a plain matte table in even light, then tap Start Camera');
 
   const orientRef = useRef<{ alpha: number; beta: number; hasGyro: boolean }>({ alpha: 0, beta: 45, hasGyro: false });
+  const baseAlphaRef = useRef<number | null>(null);
   const lastSnapOrientRef = useRef<{ alpha: number; beta: number } | null>(null);
   const lastSnapTimeRef = useRef<number>(0);
   const busySnapRef = useRef(false);
+  const analyzingRef = useRef(false);
+  const lastAnalyzedCountRef = useRef(0);
   const uploadedRef = useRef(0);
+  const doneRef = useRef(false);
 
   useEffect(() => {
     api<{ product_name: string }>(`/capture/${token}`)
@@ -60,7 +77,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         await videoRef.current.play();
       }
       setCameraReady(true);
-      setHint('Point straight at the product, then tap Start Sweep');
+      setHint('Point straight at the product, then tap Start Dynamic Sweep');
     } catch {
       setHint('Camera permission denied or HTTPS required.');
     }
@@ -82,14 +99,17 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   }, [cameraReady]);
 
   async function finishScan() {
+    if (doneRef.current) return;
+    doneRef.current = true;
     setScanning(false);
     await fetch(apiUrl(`/capture/${token}/complete`), { method: 'POST' }).catch(() => {});
+    setCoveragePct(100);
     setDone(true);
     setHint('✓ Scan complete! Close this tab and click Build 3D Model on your computer.');
   }
 
   async function snapFrame(az: number, el: number, label: string) {
-    if (!videoRef.current || !canvasRef.current || busySnapRef.current) return;
+    if (!videoRef.current || !canvasRef.current || busySnapRef.current || doneRef.current) return;
     busySnapRef.current = true;
     try {
       const v = videoRef.current;
@@ -111,7 +131,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       if (res.ok) {
         uploadedRef.current += 1;
         setUploaded(uploadedRef.current);
-        if (uploadedRef.current >= TARGET_SHOTS) {
+        if (uploadedRef.current >= MAX_SHOTS) {
           await finishScan();
         }
       }
@@ -120,6 +140,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     }
   }
 
+  // Continuous sharp frame capture loop (250ms tick)
   useEffect(() => {
     if (!scanning || done) return;
     const probe = document.createElement('canvas');
@@ -128,7 +149,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     const pctx = probe.getContext('2d');
 
     const timer = setInterval(async () => {
-      if (!videoRef.current || !pctx || busySnapRef.current || done) return;
+      if (!videoRef.current || !pctx || busySnapRef.current || doneRef.current) return;
       const now = Date.now();
       if (now - lastSnapTimeRef.current < 550) return;
 
@@ -146,27 +167,67 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         !cur.hasGyro ||
         angleDelta(cur.alpha, prev.alpha) >= 14 ||
         Math.abs(cur.beta - prev.beta) >= 12 ||
-        now - lastSnapTimeRef.current >= 1400;
+        now - lastSnapTimeRef.current >= 1300;
 
       if (!movedEnough) return;
 
+      if (baseAlphaRef.current === null) {
+        baseAlphaRef.current = cur.alpha;
+      }
       lastSnapOrientRef.current = { alpha: cur.alpha, beta: cur.beta };
       lastSnapTimeRef.current = now;
 
       const count = uploadedRef.current;
-      const isTopPhase = count >= 14;
-      setHint(
-        isTopPhase
-          ? '↑ Now sweep slowly over the Top of the product'
-          : '→ Move camera slowly around the product to the other side',
-      );
+      const relAz = cur.hasGyro
+        ? (cur.alpha - (baseAlphaRef.current ?? cur.alpha) + 360) % 360
+        : (count * 24) % 360;
+      const relEl = cur.hasGyro
+        ? Math.max(5, Math.min(85, Math.round(90 - Math.max(0, Math.min(85, cur.beta)))))
+        : count >= 14
+          ? 70
+          : 22;
 
-      const label = count === 0 ? 'front' : isTopPhase ? 'top' : `orbit_${(count * 24) % 360}`;
-      await snapFrame((count * 24) % 360, isTopPhase ? 70 : 25, label);
+      const isTop = relEl >= 55 || count >= 16;
+      const label = count === 0 ? 'front' : isTop ? 'top' : `orbit_${Math.round(relAz / 15) * 15 % 360}`;
+      await snapFrame(relAz, relEl, label);
     }, 250);
 
     return () => clearInterval(timer);
   }, [scanning, done, token]);
+
+  // Dynamic 2.5s periodic coverage analysis loop
+  useEffect(() => {
+    if (!scanning || done) return;
+    const analyzer = setInterval(async () => {
+      if (doneRef.current || analyzingRef.current) return;
+      if (uploadedRef.current < 2 || uploadedRef.current <= lastAnalyzedCountRef.current) return;
+
+      analyzingRef.current = true;
+      lastAnalyzedCountRef.current = uploadedRef.current;
+      setAnalyzing(true);
+      try {
+        const res = await fetch(apiUrl(`/capture/${token}/analyze-coverage`), { method: 'POST' });
+        if (res.ok && !doneRef.current) {
+          const data: CoverageResult = await res.json();
+          setCoveragePct(data.coverage_pct);
+          setCoveredViews(data.covered_views || []);
+          if (data.instruction) setHint(data.instruction);
+          if (data.ready && uploadedRef.current >= 12) {
+            await finishScan();
+          }
+        }
+      } catch {
+        // Keep scanning smoothly if a single analysis check drops
+      } finally {
+        analyzingRef.current = false;
+        setAnalyzing(false);
+      }
+    }, 2500);
+
+    return () => clearInterval(analyzer);
+  }, [scanning, done, token]);
+
+  const progressWidth = done ? 100 : Math.max(coveragePct, Math.min(95, (uploaded / 20) * 100));
 
   return (
     <div className="capture-shell">
@@ -175,15 +236,44 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       <div className="capture-hud">
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <strong>{productName} · {uploaded} / {TARGET_SHOTS} frames</strong>
+            <strong>
+              {productName} · {uploaded} frames · {done ? 100 : coveragePct}% covered
+            </strong>
             {onExit && (
               <button className="secondary" onClick={onExit} style={{ padding: '5px 10px', fontSize: 12 }}>
                 Close
               </button>
             )}
           </div>
+
           <div className="progress-wrap" style={{ marginTop: 10 }}>
-            <div className="progress-bar" style={{ width: `${Math.min(100, (uploaded / TARGET_SHOTS) * 100)}%` }} />
+            <div className="progress-bar" style={{ width: `${progressWidth}%` }} />
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10, alignItems: 'center' }}>
+            {VIEW_KEYS.map((v) => {
+              const ok = coveredViews.includes(v);
+              return (
+                <span
+                  key={v}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textTransform: 'capitalize',
+                    background: ok ? 'rgba(16, 185, 129, 0.25)' : 'rgba(15, 23, 42, 0.55)',
+                    border: ok ? '1px solid #34d399' : '1px solid rgba(148, 163, 184, 0.35)',
+                    color: ok ? '#a7f3d0' : '#94a3b8',
+                  }}
+                >
+                  {ok ? `✓ ${v}` : v}
+                </span>
+              );
+            })}
+            {analyzing && (
+              <span style={{ fontSize: 11, color: '#fbbf24', marginLeft: 'auto' }}>Analysing angles…</span>
+            )}
           </div>
         </div>
 
@@ -198,17 +288,20 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
             <button
               className="primary"
               onClick={() => {
+                baseAlphaRef.current = null;
                 lastSnapOrientRef.current = null;
                 lastSnapTimeRef.current = 0;
+                lastAnalyzedCountRef.current = 0;
+                doneRef.current = false;
                 setScanning(true);
-                setHint('→ Move camera slowly around the product to the other side');
+                setHint('→ Move camera slowly around the product — checking angles every 2.5s');
               }}
             >
-              Start Continuous Sweep
+              Start Dynamic Sweep
             </button>
           ) : !done ? (
-            <button className="secondary" onClick={finishScan}>
-              Finish Scan ({uploaded} frames)
+            <button className="secondary" disabled={uploaded < 8} onClick={finishScan}>
+              {uploaded < 8 ? `Keep sweeping (${uploaded}/8 min)` : `Finish Scan (${uploaded} frames)`}
             </button>
           ) : (
             <div style={{ textAlign: 'center', fontSize: 13, color: '#e2e8f0' }}>

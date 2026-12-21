@@ -274,35 +274,59 @@ async def upload_capture_photo(
     azimuth_deg: float | None = Form(None),
     elevation_deg: float | None = Form(None),
 ):
-    from engines.storyboard_chat.engine import audit_capture_next_step
-
     with db() as c:
         row = c.execute(
-            """SELECT cs.product_id, cs.user_id, p.name, p.description
+            """SELECT cs.product_id, cs.user_id
                FROM voxora_v2.capture_sessions cs
-               JOIN voxora_v2.products p ON p.id=cs.product_id
                WHERE cs.token=%s AND cs.expires_at>now()""",
             (token,),
         ).fetchone()
     if not row:
         raise HTTPException(404, "Capture session expired.")
-    pid, uid, prod_name, prod_desc = row
+    pid, uid = row
     raw = await file.read(25 * 1024 * 1024 + 1)
     saved = _save_photo(uid, pid, raw, file.filename or f"{angle}.jpg", angle, azimuth_deg, elevation_deg)
     with db() as c:
-        c.execute(
-            "UPDATE voxora_v2.capture_sessions SET captured_count=captured_count+1 WHERE token=%s",
+        cnt = c.execute(
+            "UPDATE voxora_v2.capture_sessions SET captured_count=captured_count+1 WHERE token=%s RETURNING captured_count",
             (token,),
-        )
-        angles = [
-            r[0]
-            for r in c.execute(
-                "SELECT angle FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at",
-                (pid,),
-            ).fetchall()
-        ]
-    guidance = audit_capture_next_step(prod_name, prod_desc, angles, raw)
-    return {"saved": saved, "guidance": guidance}
+        ).fetchone()
+    return {"saved": saved, "captured_count": cnt[0] if cnt else 1}
+
+
+@router.post("/capture/{token}/analyze-coverage")
+def analyze_capture_coverage(token: str):
+    """Dynamic 2-3s periodic coverage analysis across captured frames."""
+    from engines.storyboard_chat.engine import analyze_scan_coverage
+
+    with db() as c:
+        row = c.execute(
+            """SELECT cs.product_id, p.name, p.description
+               FROM voxora_v2.capture_sessions cs
+               JOIN voxora_v2.products p ON p.id=cs.product_id
+               WHERE cs.token=%s AND cs.expires_at>now()""",
+            (token,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Capture session expired.")
+        pid, prod_name, prod_desc = row
+        rows = c.execute(
+            """SELECT storage_key, angle, azimuth_deg, elevation_deg
+               FROM voxora_v2.product_photos
+               WHERE product_id=%s ORDER BY created_at""",
+            (pid,),
+        ).fetchall()
+
+    photos = [
+        {
+            "path": storage.get_path(r[0]),
+            "angle": r[1],
+            "azimuth_deg": r[2],
+            "elevation_deg": r[3],
+        }
+        for r in rows
+    ]
+    return analyze_scan_coverage(prod_name, prod_desc, photos)
 
 
 @router.post("/capture/{token}/complete")
