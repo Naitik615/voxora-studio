@@ -18,6 +18,58 @@ from gateway.core.config import setting
 ENGINE_DIR = Path(__file__).resolve().parent
 CLI_BIN = ENGINE_DIR / "realitykit_cli"
 CLI_SRC = ENGINE_DIR / "realitykit_cli.swift"
+_REMBG_SESSION = None
+
+
+def _get_rembg_session():
+    global _REMBG_SESSION
+    if _REMBG_SESSION is None:
+        from rembg import new_session  # type: ignore
+
+        _REMBG_SESSION = new_session("u2netp")
+    return _REMBG_SESSION
+
+
+def _prepare_clean_photo(src: Path, dst: Path) -> None:
+    """Isolate product from background and suppress border-connected hand/fingers before RealityKit."""
+    with Image.open(src) as im:
+        rgb = ImageOps.exif_transpose(im).convert("RGB")
+
+    try:
+        import numpy as np  # type: ignore
+        from rembg import remove  # type: ignore
+        from scipy.ndimage import binary_dilation, label  # type: ignore
+
+        rgba = remove(rgb, session=_get_rembg_session())
+        arr = np.array(rgba)
+        fg = arr[:, :, 3] > 80
+
+        # Detect skin-tone pixels (YCbCr) that are connected to the image border (hands/fingers holding item)
+        ycbcr = np.array(rgb.convert("YCbCr"))
+        cb = ycbcr[:, :, 1]
+        cr = ycbcr[:, :, 2]
+        skin = fg & (cb >= 77) & (cb <= 127) & (cr >= 133) & (cr <= 173)
+
+        labeled, num = label(skin)
+        if num > 0:
+            border_ids = set(np.unique(labeled[0, :])) | set(np.unique(labeled[-1, :])) | set(np.unique(labeled[:, 0])) | set(np.unique(labeled[:, -1]))
+            border_ids.discard(0)
+            if border_ids:
+                hand_mask = np.isin(labeled, list(border_ids))
+                # Only suppress if border-connected skin is a substantial hand/finger region (>3% of image)
+                if int(hand_mask.sum()) > rgb.width * rgb.height * 0.03:
+                    hand_mask = binary_dilation(hand_mask, iterations=3)
+                    arr[:, :, 3] = np.where(hand_mask, 0, arr[:, :, 3])
+
+        # Composite onto clean neutral studio background so RealityKit tracks only the jewelry/product
+        bg = Image.new("RGB", rgb.size, (242, 242, 246))
+        bg.paste(Image.fromarray(arr), mask=Image.fromarray(arr[:, :, 3]))
+        bg.save(dst, format="JPEG", quality=95)
+        return
+    except Exception:
+        pass
+
+    rgb.save(dst, format="JPEG", quality=95)
 
 
 def _ensure_cli() -> Path:
@@ -60,9 +112,7 @@ def build_glb_from_views(
             src = Path(v["path"])
             if not src.is_file():
                 continue
-            with Image.open(src) as im:
-                clean = ImageOps.exif_transpose(im).convert("RGB")
-                clean.save(in_dir / f"img_{i:03d}.jpg", format="JPEG", quality=95)
+            _prepare_clean_photo(src, in_dir / f"img_{i:03d}.jpg")
 
         obj_path = root / "model.obj"
         proc = subprocess.run(
