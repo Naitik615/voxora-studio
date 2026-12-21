@@ -230,14 +230,15 @@ def build_glb_from_views(
                 r = client.post(hq_url.rstrip("/") + "/build", json=payload, headers=headers)
                 r.raise_for_status()
                 glb_b64 = r.json().get("glb_base64")
-                if glb_b64:
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    output.write_bytes(base64.b64decode(glb_b64))
-                    return {"quality": "high_hq", "worker": "hunyuan3d_gpu", "file_bytes": output.stat().st_size}
+                if not glb_b64:
+                    raise ValueError("3D GPU worker returned an empty model.")
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(base64.b64decode(glb_b64))
+                return {"quality": "high_hq", "worker": "triposr_gpu", "file_bytes": output.stat().st_size}
         except Exception as exc:
-            import logging
+            raise ValueError(f"3D GPU worker is offline or failed ({exc}). Start the GPU worker and retry.") from exc
 
-            logging.warning("Remote 3D GPU worker failed, falling back to CPU: %s", exc)
+    raise ValueError("3D GPU worker is not configured (MODEL_3D_GPU_URL). Start the GPU worker and retry.")
 
     side_views: list[tuple[float, Image.Image, Image.Image]] = []
     top_rgb: Image.Image | None = None
