@@ -87,10 +87,8 @@ export function ModelViewer({
             } else {
               gltf.scene.traverse((obj) => {
                 if (obj instanceof THREE.Mesh && obj.geometry.getAttribute('color')) {
-                  obj.material = new THREE.MeshStandardMaterial({
+                  obj.material = new THREE.MeshBasicMaterial({
                     vertexColors: true,
-                    roughness: 0.6,
-                    metalness: 0.1,
                     side: THREE.DoubleSide,
                   });
                 }

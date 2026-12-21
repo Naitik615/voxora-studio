@@ -64,7 +64,11 @@ def _isolate_product(im: Image.Image, product_name: str, product_desc: str) -> I
         )[0, 0].cpu().numpy()
 
         arr = np.array(rgba)
-        keep_product = (prod_prob > 0.22) & (prod_prob >= hand_prob * 0.85)
+        # Only apply hand suppression if a human hand/fingers are actually detected in the photo
+        hand_detected = int((hand_prob > 0.35).sum()) > im.width * im.height * 0.03
+        if not hand_detected:
+            return rgba
+        keep_product = (prod_prob > 0.15) & (prod_prob >= hand_prob * 0.75)
         if int(keep_product.sum()) > im.width * im.height * 0.015:
             arr[:, :, 3] = np.where(keep_product, arr[:, :, 3], 0)
             return Image.fromarray(arr)
