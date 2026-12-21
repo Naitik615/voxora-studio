@@ -358,7 +358,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     from gateway.core.remote_engines import run_build_3d
 
     with db() as c:
-        _require_product(c, pid, uid)
+        prod = _require_product(c, pid, uid)
         rows = c.execute(
             """SELECT angle, azimuth_deg, elevation_deg, storage_key
                FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at""",
@@ -380,7 +380,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
 
     def _run(_job_id: UUID, _payload: dict) -> dict:
         out_path = storage.get_path(model_key)
-        info = run_build_3d(views, out_path)
+        info = run_build_3d(views, out_path, product_name=prod[1], product_description=prod[2])
         from psycopg.types.json import Jsonb
 
         with db() as conn:

@@ -19,14 +19,21 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
-def run_build_3d(views: list[dict[str, Any]], output: Path) -> dict[str, Any]:
+def run_build_3d(
+    views: list[dict[str, Any]],
+    output: Path,
+    product_name: str = "",
+    product_description: str = "",
+) -> dict[str, Any]:
     base = mac_engine_url()
     if not base:
         from engines.model_3d.engine import build_glb_from_views
 
-        return build_glb_from_views(views, output)
+        return build_glb_from_views(views, output, product_name=product_name, product_description=product_description)
 
     payload = {
+        "product_name": product_name,
+        "product_description": product_description,
         "views": [
             {
                 "angle": v.get("angle", "other"),
@@ -35,7 +42,7 @@ def run_build_3d(views: list[dict[str, Any]], output: Path) -> dict[str, Any]:
                 "data_base64": base64.b64encode(Path(v["path"]).read_bytes()).decode("ascii"),
             }
             for v in views[:49]
-        ]
+        ],
     }
     with httpx.Client(timeout=240) as client:
         r = client.post(f"{base}/model_3d/build", json=payload, headers=_headers())

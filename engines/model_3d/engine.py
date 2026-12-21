@@ -203,12 +203,16 @@ def build_glb_from_views(
     views: list[dict[str, Any]],
     output: Path,
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    product_name: str = "",
+    product_description: str = "",
 ) -> dict[str, Any]:
     """Build a smooth vertex-colored .glb (or delegate to optional HQ/GPU worker)."""
     hq_url = setting("MODEL_3D_HQ_URL") or setting("MODEL_3D_GPU_URL")
     if hq_url:
         try:
             payload = {
+                "product_name": product_name,
+                "product_description": product_description,
                 "views": [
                     {
                         "angle": v.get("angle", "orbit"),
@@ -217,7 +221,7 @@ def build_glb_from_views(
                         "data_base64": base64.b64encode(Path(v["path"]).read_bytes()).decode("ascii"),
                     }
                     for v in views[:49]
-                ]
+                ],
             }
             headers = {}
             if tok := setting("MODEL_3D_HQ_TOKEN") or setting("GPU_TOKEN"):

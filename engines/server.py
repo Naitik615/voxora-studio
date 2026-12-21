@@ -34,6 +34,8 @@ class ViewPayload(BaseModel):
 
 
 class Build3DIn(BaseModel):
+    product_name: str = ""
+    product_description: str = ""
     views: list[ViewPayload] = Field(min_length=2, max_length=49)
 
 
@@ -92,7 +94,12 @@ def api_build_3d(body: Build3DIn):
             )
         out = root / "model.glb"
         try:
-            info = build_glb_from_views(views, out)
+            info = build_glb_from_views(
+                views,
+                out,
+                product_name=body.product_name,
+                product_description=body.product_description,
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {"info": info, "glb_base64": base64.b64encode(out.read_bytes()).decode("ascii")}

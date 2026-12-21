@@ -1,4 +1,4 @@
-"""Self-contained TripoSR GPU Worker for RTX 4000 Ada / GridShare / Colab."""
+"""Self-contained TripoSR GPU Worker with CLIPSeg hand/background filtering."""
 from __future__ import annotations
 
 import base64
@@ -23,13 +23,54 @@ if str(TRIPOSR_DIR) not in sys.path:
 from tsr.system import TSR  # type: ignore  # noqa: E402
 from tsr.utils import remove_background, resize_foreground  # type: ignore  # noqa: E402
 
-app = FastAPI(title="Voxora TripoSR 3D Worker", version="1.0")
+app = FastAPI(title="Voxora TripoSR 3D Worker", version="1.1")
 build_lock = threading.Lock()
+device = "cuda" if torch.cuda.is_available() else "cpu"
 
 model = TSR.from_pretrained("stabilityai/TripoSR", config_name="config.yaml", weight_name="model.ckpt")
 model.renderer.set_chunk_size(8192)
-device = "cuda" if torch.cuda.is_available() else "cpu"
 model.to(device)
+
+_clipseg_proc = None
+_clipseg_model = None
+try:
+    from transformers import CLIPSegForImageSegmentation, CLIPSegProcessor
+
+    _clipseg_proc = CLIPSegProcessor.from_pretrained("CIDAS/clipseg-rd64-refined")
+    _clipseg_model = CLIPSegForImageSegmentation.from_pretrained("CIDAS/clipseg-rd64-refined").to(device)
+except Exception:
+    _clipseg_proc = None
+    _clipseg_model = None
+
+
+def _isolate_product(im: Image.Image, product_name: str, product_desc: str) -> Image.Image:
+    """Remove background with rembg, and if product_name is given, suppress hands/fingers using CLIPSeg."""
+    rgba = remove_background(im, None)
+    if _clipseg_proc is None or _clipseg_model is None or not product_name.strip():
+        return rgba
+
+    try:
+        target_prompt = f"{product_name.strip()} {product_desc.strip()[:60]}".strip()
+        prompts = [target_prompt, "human hand, fingers, skin, arm"]
+        inputs = _clipseg_proc(text=prompts, images=[im, im], padding="max_length", return_tensors="pt").to(device)
+        with torch.no_grad():
+            logits = _clipseg_model(**inputs).logits
+            probs = torch.sigmoid(logits)
+        prod_prob = torch.nn.functional.interpolate(
+            probs[0].unsqueeze(0).unsqueeze(0), size=(im.height, im.width), mode="bilinear"
+        )[0, 0].cpu().numpy()
+        hand_prob = torch.nn.functional.interpolate(
+            probs[1].unsqueeze(0).unsqueeze(0), size=(im.height, im.width), mode="bilinear"
+        )[0, 0].cpu().numpy()
+
+        arr = np.array(rgba)
+        keep_product = (prod_prob > 0.22) & (prod_prob >= hand_prob * 0.85)
+        if int(keep_product.sum()) > im.width * im.height * 0.015:
+            arr[:, :, 3] = np.where(keep_product, arr[:, :, 3], 0)
+            return Image.fromarray(arr)
+    except Exception:
+        pass
+    return rgba
 
 
 class ViewIn(BaseModel):
@@ -40,6 +81,8 @@ class ViewIn(BaseModel):
 
 
 class BuildIn(BaseModel):
+    product_name: str = ""
+    product_description: str = ""
     views: list[ViewIn] = Field(min_length=1, max_length=49)
 
 
@@ -50,6 +93,7 @@ def health():
         "device": device,
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "engine": "triposr",
+        "hand_filter": _clipseg_model is not None,
     }
 
 
@@ -57,12 +101,12 @@ def health():
 def build_3d(body: BuildIn, authorization: str | None = Header(None)):
     token = os.environ.get("VOXORA_GPU_TOKEN", "")
     if token and (not authorization or not secrets.compare_digest(authorization, f"Bearer {token}")):
-        raise HTTPException(401, "Invalid worker token.")
+        raise HTTPException(401, "Invalid token.")
 
     hero = next((v for v in body.views if v.angle == "front"), body.views[0])
     im = ImageOps.exif_transpose(Image.open(io.BytesIO(base64.b64decode(hero.data_base64, validate=True)))).convert("RGB")
     im.thumbnail((1024, 1024))
-    im = remove_background(im, None)
+    im = _isolate_product(im, body.product_name, body.product_description)
     im = resize_foreground(im, 0.85)
     arr = np.array(im).astype(np.float32) / 255.0
     rgb = arr[:, :, :3] * arr[:, :, 3:4] + (1.0 - arr[:, :, 3:4]) * 0.5
