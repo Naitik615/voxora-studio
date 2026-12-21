@@ -31,7 +31,7 @@ def _get_rembg_session():
 
 
 def _prepare_clean_photo(src: Path, dst: Path) -> None:
-    """Keep original background texture for RealityKit camera tracking unless a hand/fingers are detected."""
+    """Keep original background texture for RealityKit camera tracking (only remove obvious close-up hands)."""
     with Image.open(src) as im:
         rgb = ImageOps.exif_transpose(im).convert("RGB")
 
@@ -53,7 +53,9 @@ def _prepare_clean_photo(src: Path, dst: Path) -> None:
             border_ids.discard(0)
             if border_ids:
                 candidate = np.isin(labeled, list(border_ids))
-                if int(candidate.sum()) > rgb.width * rgb.height * 0.04:
+                ratio = int(candidate.sum()) / float(rgb.width * rgb.height)
+                # Only treat as a hand if it's 6%–45% of the frame (avoid wiping warm/beige tabletops!)
+                if 0.06 < ratio < 0.45:
                     hand_found = True
                     hand_mask = binary_dilation(candidate, iterations=3)
 
@@ -69,6 +71,30 @@ def _prepare_clean_photo(src: Path, dst: Path) -> None:
         pass
 
     rgb.save(dst, format="JPEG", quality=95)
+
+
+def _filter_distinct_views(views: list[dict[str, Any]]) -> list[Path]:
+    """Keep distinct, non-duplicate frames so RealityKit doesn't choke on identical consecutive stills."""
+    import numpy as np  # type: ignore
+
+    kept: list[Path] = []
+    prev_thumb = None
+    for v in views[:49]:
+        src = Path(v["path"])
+        if not src.is_file():
+            continue
+        try:
+            with Image.open(src) as im:
+                thumb = np.asarray(im.convert("L").resize((64, 64)), dtype=np.float32)
+            if prev_thumb is not None:
+                mad = float(np.mean(np.abs(thumb - prev_thumb)))
+                if mad < 2.2:
+                    continue
+            prev_thumb = thumb
+            kept.append(src)
+        except Exception:
+            kept.append(src)
+    return kept
 
 
 def _ensure_cli() -> Path:
@@ -103,14 +129,15 @@ def build_glb_from_views(
 
     import trimesh  # type: ignore
 
+    distinct_paths = _filter_distinct_views(views)
+    if len(distinct_paths) < 4:
+        distinct_paths = [Path(v["path"]) for v in views[:49] if Path(v["path"]).is_file()]
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         in_dir = root / "photos"
         in_dir.mkdir()
-        for i, v in enumerate(views[:49]):
-            src = Path(v["path"])
-            if not src.is_file():
-                continue
+        for i, src in enumerate(distinct_paths):
             _prepare_clean_photo(src, in_dir / f"img_{i:03d}.jpg")
 
         obj_path = root / "model.obj"

@@ -69,7 +69,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         await devOrient.requestPermission().catch(() => 'denied');
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false,
       });
       if (videoRef.current) {
@@ -155,7 +155,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
       pctx.drawImage(videoRef.current, 0, 0, 120, 90);
       const sharp = computeSharpness(pctx.getImageData(0, 0, 120, 90).data, 120, 90);
-      if (sharp < 5.5) {
+      if (sharp < 7.0) {
         setHint('Slow down slightly — keeping shots sharp…');
         return;
       }
@@ -164,10 +164,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       const prev = lastSnapOrientRef.current;
       const movedEnough =
         !prev ||
-        !cur.hasGyro ||
-        angleDelta(cur.alpha, prev.alpha) >= 14 ||
-        Math.abs(cur.beta - prev.beta) >= 12 ||
-        now - lastSnapTimeRef.current >= 1300;
+        (cur.hasGyro
+          ? angleDelta(cur.alpha, prev.alpha) >= 12 || Math.abs(cur.beta - prev.beta) >= 10
+          : now - lastSnapTimeRef.current >= 1400);
 
       if (!movedEnough) return;
 
