@@ -28,15 +28,21 @@ export function ModelViewer({
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.45;
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    scene.add(new THREE.AmbientLight(0xffffff, 1.4));
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xbbbbbb, 1.6));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
-    dirLight.position.set(3, 5, 4);
-    scene.add(dirLight);
+    scene.add(new THREE.AmbientLight(0xffffff, 2.2));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xd8dce8, 1.8));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    keyLight.position.set(3, 5, 4);
+    scene.add(keyLight);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    fillLight.position.set(-4, -2, -4);
+    scene.add(fillLight);
 
     let disposed = false;
     const url = `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`;
@@ -80,6 +86,16 @@ export function ModelViewer({
                 }
               });
             } else {
+              gltf.scene.traverse((obj) => {
+                if (obj instanceof THREE.Mesh && obj.geometry.getAttribute('color')) {
+                  obj.material = new THREE.MeshStandardMaterial({
+                    vertexColors: true,
+                    roughness: 0.6,
+                    metalness: 0.1,
+                    side: THREE.DoubleSide,
+                  });
+                }
+              });
               group.add(gltf.scene);
             }
             scene.add(group);
