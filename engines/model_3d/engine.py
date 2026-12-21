@@ -111,6 +111,37 @@ def _ensure_cli() -> Path:
     return CLI_BIN
 
 
+def _isolate_object_rembg(src: Path, dst: Path) -> None:
+    """Fallback pass: isolate the foreground object with rembg so static-background rotations can reconstruct."""
+    with Image.open(src) as im:
+        rgb = ImageOps.exif_transpose(im).convert("RGB")
+    try:
+        import numpy as np  # type: ignore
+        from rembg import remove  # type: ignore
+
+        rgba = remove(rgb, session=_get_rembg_session())
+        arr = np.array(rgba)
+        bg = Image.new("RGB", rgb.size, (242, 242, 246))
+        bg.paste(Image.fromarray(arr), mask=Image.fromarray(arr[:, :, 3]))
+        bg.save(dst, format="JPEG", quality=95)
+        return
+    except Exception:
+        rgb.save(dst, format="JPEG", quality=95)
+
+
+def _run_realitykit(cli: Path, in_dir: Path, obj_path: Path, detail: str) -> tuple[bool, str]:
+    proc = subprocess.run(
+        [str(cli), str(in_dir), str(obj_path), detail],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if proc.returncode == 0 and obj_path.is_file():
+        return True, ""
+    err = (proc.stderr or proc.stdout or "Photogrammetry failed.").strip().splitlines()[-1]
+    return False, err
+
+
 def build_glb_from_views(
     views: list[dict[str, Any]],
     output: Path,
@@ -141,18 +172,19 @@ def build_glb_from_views(
             _prepare_clean_photo(src, in_dir / f"img_{i:03d}.jpg")
 
         obj_path = root / "model.obj"
-        proc = subprocess.run(
-            [str(cli), str(in_dir), str(obj_path), detail],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        if proc.returncode != 0 or not obj_path.is_file():
-            err = (proc.stderr or proc.stdout or "Photogrammetry failed.").strip().splitlines()[-1]
-            raise ValueError(
-                f"RealityKit could not reconstruct this scan ({err}). "
-                "Use 12–25+ sharp overlapping photos around the product on a plain matte surface."
-            )
+        ok, err = _run_realitykit(cli, in_dir, obj_path, detail)
+        if not ok:
+            # Pass 3: isolate foreground object with rembg in case object was rotated against a static background
+            iso_dir = root / "photos_isolated"
+            iso_dir.mkdir()
+            for i, src in enumerate(distinct_paths):
+                _isolate_object_rembg(src, iso_dir / f"img_{i:03d}.jpg")
+            ok, err2 = _run_realitykit(cli, iso_dir, obj_path, "reduced")
+            if not ok:
+                raise ValueError(
+                    f"RealityKit could not reconstruct this scan ({err2 or err}; distinct_frames={len(distinct_paths)}). "
+                    "Keep the product still on a textured matte surface and move the camera slowly around it."
+                )
 
         scene = trimesh.load(str(obj_path), force="scene")
         if scale != (1.0, 1.0, 1.0):
@@ -166,7 +198,7 @@ def build_glb_from_views(
     return {
         "quality": f"realitykit_{detail}",
         "worker": "apple_realitykit",
-        "views_used": len(views[:49]),
+        "views_used": len(distinct_paths),
         "file_bytes": output.stat().st_size,
     }
 
