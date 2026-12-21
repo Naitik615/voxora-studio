@@ -69,7 +69,7 @@ def health():
         "ok": True,
         "node": "mac_engine_server",
         "engines": ["model_3d", "pixel_preview", "video_gen"],
-        "hq_3d_configured": bool(setting("MODEL_3D_HQ_URL")),
+        "hq_3d_configured": bool(setting("MODEL_3D_HQ_URL") or setting("MODEL_3D_GPU_URL")),
         "gpu_video_configured": bool(setting("GPU_URL")),
     }
 
