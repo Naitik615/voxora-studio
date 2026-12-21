@@ -125,7 +125,7 @@ Because video diffusion models operate on 2D/spatiotemporal latents rather than 
 2. **HP Debian 13 Laptop (`i3`, `8 GB RAM`, `128 GB SSD`, `1 TB HDD /data`) — Core Data, Storage & Orchestration Node:**
    - **1 TB HDD (`/data`):** **MinIO** (S3-compatible object storage for product photos, `.glb` models, pixel previews, `preview.mp4`, and private `final.mp4`).
    - **128 GB SSD:** **PostgreSQL** (users, sessions, security tokens, products, projects, storyboards, job queue, orders & payments), **FastAPI Core Gateway** (auth, sessions, payments/Razorpay, routing), **lightweight engines** (`storyboard_chat`, `pixel_preview`), and **Cloudflare Tunnel (`cloudflared`)** for HTTPS.
-3. **Mac + Google Colab — Heavy Generation Workers:**
-   - **3D Model Generation:** **Mac** (Apple RealityKit UV-textured `.glb` + fast CPU `u2netp`/Marching Cubes fallback) and/or **Colab GPU**.
-   - **Video Generation:** **Mac + Google Colab GPU** (3D-conditioned video generation + fine-tuned model + FFmpeg watermark/final render), returning results to the HP Debian MinIO/Gateway.
+3. **Mac + Cloud/Rented GPU (Colab / GridShare) — Heavy Generation Workers:**
+   - **3D Model Generation:** **Mac** (`engines/server.py` CPU/RealityKit) + rented CUDA GPU (`NVIDIA RTX 4000 Ada 20GB` or `NVIDIA GeForce RTX 5090 31.8GB` via GridShare/Colab) running **TripoSR / Hunyuan3D-2**.
+   - **Video Generation:** **Mac + Rented CUDA GPU** (`RTX 4000 Ada` / `RTX 5090`) running 3D-conditioned video generation + fine-tuned model + FFmpeg watermark/final render, returning results to the HP Debian MinIO/Gateway.
 
