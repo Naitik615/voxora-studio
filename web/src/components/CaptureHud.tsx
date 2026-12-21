@@ -42,9 +42,10 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [started, setStarted] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [snapping, setSnapping] = useState(false);
+  const [autoSnap, setAutoSnap] = useState(false);
   const [plan, setPlan] = useState<CapturePlan | null>(null);
   const [shotIndex, setShotIndex] = useState(0);
-  const [arrowHint, setArrowHint] = useState('Tap Start Guided Camera to take Shot #1');
+  const [arrowHint, setArrowHint] = useState('Tap Start Camera to begin');
   const [uploaded, setUploaded] = useState(0);
   const [done, setDone] = useState(false);
 
@@ -72,7 +73,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         await videoRef.current.play();
       }
       setStarted(true);
-      setArrowHint('Center the product and tap Capture Shot #1');
+      setArrowHint('1. Center the Front view on a plain background');
     } catch {
       setArrowHint('Camera permission denied or HTTPS required.');
     }
@@ -87,14 +88,14 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     const ctx = c.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(v, 0, 0, c.width, c.height);
-    return new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.9));
+    return new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.92));
   }
 
   async function captureInitialAndPlan() {
     if (busyRef.current || planRef.current) return;
     busyRef.current = true;
     setPlanning(true);
-    setArrowHint('Analyzing Shot #1…');
+    setArrowHint('Analyzing product to pick best angles…');
     try {
       const blob = await captureFrameBlob();
       if (!blob) return;
@@ -110,7 +111,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       setShotIndex(0);
       sawMotionRef.current = false;
       steadyTicksRef.current = 0;
-      setArrowHint(data.plan.shots[0]?.instruction || 'Rotate product or move to next angle, then hold steady');
+      setArrowHint(data.plan.shots[0]?.instruction || 'Rotate product for next angle');
     } catch {
       setArrowHint('Could not upload Shot #1 — tap to retry.');
     } finally {
@@ -122,7 +123,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   async function finishNow() {
     await fetch(apiUrl(`/capture/${token}/complete`), { method: 'POST' }).catch(() => {});
     setDone(true);
-    setArrowHint('✓ Photos sent! You can close this tab and continue on your computer.');
+    setArrowHint('✓ All shots uploaded! Close this tab and build your 3D model on your computer.');
   }
 
   async function snapCurrentPlannedShot() {
@@ -151,13 +152,10 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       form.append('azimuth_deg', String(Math.round(shot.azimuth_deg)));
       form.append('elevation_deg', String(Math.round(shot.elevation_deg)));
       const res = await fetch(apiUrl(`/capture/${token}/photos`), { method: 'POST', body: form });
-      const data = await res.json().catch(() => ({}));
       if (res.ok) setUploaded((u) => u + 1);
 
-      if (data?.guidance?.ready || nextIdx >= activePlan.shots.length) {
+      if (nextIdx >= activePlan.shots.length) {
         await finishNow();
-      } else if (data?.guidance?.next_instruction) {
-        setArrowHint(data.guidance.next_instruction);
       }
     } finally {
       setSnapping(false);
@@ -166,7 +164,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   }
 
   useEffect(() => {
-    if (!started || done || !plan) return;
+    if (!started || done || !plan || !autoSnap) return;
     const probe = document.createElement('canvas');
     probe.width = 120;
     probe.height = 90;
@@ -183,13 +181,11 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       const { sharpness, motion } = frameStats(curr, prevFrameRef.current, 120, 90);
       prevFrameRef.current = curr;
 
-      // Wait for user to rotate/move product (motion > 7), then auto-snap when held steady (motion < 3.5) and sharp
       if (motion > 7) {
         sawMotionRef.current = true;
         steadyTicksRef.current = 0;
         return;
       }
-
       if (sawMotionRef.current && motion < 3.5 && sharpness >= 5.5) {
         steadyTicksRef.current += 1;
         if (steadyTicksRef.current >= 3) {
@@ -201,9 +197,10 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     }, 350);
 
     return () => clearInterval(timer);
-  }, [started, done, plan]);
+  }, [started, done, plan, autoSnap]);
 
-  const totalSteps = (plan?.shots.length || 0) + 1;
+  const totalSteps = (plan?.shots.length || 4) + 1;
+  const currentLabel = !plan ? 'front' : plan.shots[shotIndex]?.label || 'done';
 
   return (
     <div className="capture-shell">
@@ -211,56 +208,62 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       <canvas ref={canvasRef} style={{ display: 'none' }} />
       <div className="capture-hud">
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong>Voxora AI Capture · {productName}</strong>
-            {onExit && (
-              <button className="secondary" onClick={onExit}>
-                Close
-              </button>
-            )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong>{productName} · Shot {Math.min(uploaded + (done ? 0 : 1), totalSteps)} of {totalSteps}</strong>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {plan && !done && (
+                <button className="secondary" onClick={() => setAutoSnap((v) => !v)} style={{ padding: '5px 10px', fontSize: 12 }}>
+                  Auto: {autoSnap ? 'ON' : 'OFF'}
+                </button>
+              )}
+              {onExit && (
+                <button className="secondary" onClick={onExit} style={{ padding: '5px 10px', fontSize: 12 }}>
+                  Close
+                </button>
+              )}
+            </div>
           </div>
+
           {plan && (
             <>
               <div className="sector-ring">
-                <div className="sector-dot done" title="Hero" />
+                <div className="sector-dot done" title="front" />
                 {plan.shots.map((s, i) => (
                   <div key={s.label + i} className={`sector-dot ${i < shotIndex ? 'done' : ''}`} title={s.label} />
                 ))}
               </div>
               <div style={{ textAlign: 'center', fontSize: 12, color: '#e2e8f0' }}>
-                {plan.category.replaceAll('_', ' ')} · {uploaded} / {totalSteps} shots · {plan.lighting_tip}
+                {plan.category.replaceAll('_', ' ')} · Next: <strong>{currentLabel}</strong> · {plan.lighting_tip}
               </div>
             </>
           )}
         </div>
 
         <div className="capture-reticle">
-          {done ? '✓ All angles uploaded! You can close this tab and continue on your computer.' : arrowHint}
+          {done ? '✓ Scan complete! Close this tab and continue on your computer.' : arrowHint}
         </div>
 
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
           {!started ? (
             <button className="primary" onClick={startCamera}>
-              Start Guided Camera
+              Start Camera
             </button>
           ) : !plan ? (
             <button className="primary" disabled={planning} onClick={captureInitialAndPlan}>
-              {planning ? 'AI Planning Angles…' : 'Capture Shot #1 & Plan Angles'}
+              {planning ? 'Analyzing Front Shot…' : 'Capture Shot 1 (Front)'}
             </button>
           ) : !done ? (
             <>
               <button className="primary" disabled={snapping} onClick={snapCurrentPlannedShot}>
-                {snapping ? 'Uploading…' : `Snap: ${plan.shots[shotIndex]?.label || 'Next'}`}
+                {snapping ? 'Saving…' : `Capture ${currentLabel}`}
               </button>
-              {uploaded >= 1 && (
-                <button className="secondary" disabled={snapping} onClick={finishNow}>
-                  Finish ({uploaded})
-                </button>
-              )}
+              <button className="secondary" disabled={snapping} onClick={finishNow}>
+                Finish ({uploaded})
+              </button>
             </>
           ) : (
             <div style={{ textAlign: 'center', fontSize: 13, color: '#e2e8f0' }}>
-              <strong>Scan complete ({uploaded} photos sent to studio)</strong>
+              <strong>{uploaded} photos uploaded to studio</strong>
             </div>
           )}
         </div>
