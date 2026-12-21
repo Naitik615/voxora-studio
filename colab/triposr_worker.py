@@ -44,8 +44,16 @@ except Exception:
 
 
 def _isolate_product(im: Image.Image, product_name: str, product_desc: str) -> Image.Image:
-    """Remove background with rembg, and if product_name is given, suppress hands/fingers using CLIPSeg."""
+    """Remove background with rembg, fill interior gem/label holes, and suppress hands only if clearly present."""
+    from scipy.ndimage import binary_fill_holes
+
     rgba = remove_background(im, None)
+    arr = np.array(rgba)
+    # Fill interior holes (shiny gems/labels inside the silhouette) so they don't turn gray/white
+    alpha_mask = binary_fill_holes(arr[:, :, 3] > 80)
+    arr[:, :, 3] = np.where(alpha_mask, np.maximum(arr[:, :, 3], 255), 0).astype(np.uint8)
+    rgba = Image.fromarray(arr)
+
     if _clipseg_proc is None or _clipseg_model is None or not product_name.strip():
         return rgba
 
@@ -63,12 +71,10 @@ def _isolate_product(im: Image.Image, product_name: str, product_desc: str) -> I
             probs[1].unsqueeze(0).unsqueeze(0), size=(im.height, im.width), mode="bilinear"
         )[0, 0].cpu().numpy()
 
-        arr = np.array(rgba)
-        # Only apply hand suppression if a human hand/fingers are actually detected in the photo
-        hand_detected = int((hand_prob > 0.35).sum()) > im.width * im.height * 0.03
+        hand_detected = int((hand_prob > 0.45).sum()) > im.width * im.height * 0.08
         if not hand_detected:
             return rgba
-        keep_product = (prod_prob > 0.15) & (prod_prob >= hand_prob * 0.75)
+        keep_product = (prod_prob > 0.12) & (prod_prob >= hand_prob * 0.7)
         if int(keep_product.sum()) > im.width * im.height * 0.015:
             arr[:, :, 3] = np.where(keep_product, arr[:, :, 3], 0)
             return Image.fromarray(arr)
