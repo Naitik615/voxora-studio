@@ -1,11 +1,11 @@
-"""Engine 1: 3D Model Creation (Smooth Marching Cubes + Multi-View Color Projection) and AI Parameter Edit."""
+"""Engine 1: Apple RealityKit Photogrammetry (.glb with UV textures) and JSON-Only AI Parameter Edit."""
 from __future__ import annotations
 
-import base64
 import json
-import math
+import shutil
 import struct
-from collections import deque
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -15,188 +15,23 @@ from PIL import Image, ImageOps
 
 from gateway.core.config import setting
 
-GRID_SIZE = 96
-
-ANGLE_AZIMUTH = {
-    "front": 0.0,
-    "right": 90.0,
-    "back": 180.0,
-    "left": 270.0,
-}
+ENGINE_DIR = Path(__file__).resolve().parent
+CLI_BIN = ENGINE_DIR / "realitykit_cli"
+CLI_SRC = ENGINE_DIR / "realitykit_cli.swift"
 
 
-def _segment_and_center(path: Path, size: int = GRID_SIZE) -> tuple[Image.Image, Image.Image]:
-    """Extract foreground alpha mask (rembg u2netp or corner-seeded), crop to object bbox, and center on square canvas."""
-    orig = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-    mask_img: Image.Image | None = None
-
-    try:
-        from rembg import new_session, remove  # type: ignore
-
-        session = new_session("u2netp")
-        rgba = remove(orig, session=session)
-        alpha = rgba.split()[-1]
-        bbox = alpha.point(lambda p: 255 if p > 96 else 0).getbbox()
-        if bbox and (bbox[2] - bbox[0]) > 12 and (bbox[3] - bbox[1]) > 12:
-            mask_img = alpha
-    except Exception:
-        mask_img = None
-
-    if mask_img is None:
-        small = orig.resize((96, 96))
-        pix = small.load()
-        corners = [pix[x, y] for x, y in ((0, 0), (95, 0), (0, 95), (95, 95))]
-        bg = tuple(sorted(c[i] for c in corners)[2] for i in range(3))
-        raw = [[sum((pix[x, y][i] - bg[i]) ** 2 for i in range(3)) > 44**2 for x in range(96)] for y in range(96)]
-
-        seen: set[tuple[int, int]] = set()
-        largest: set[tuple[int, int]] = set()
-        for y in range(96):
-            for x in range(96):
-                if not raw[y][x] or (x, y) in seen:
-                    continue
-                q = deque([(x, y)])
-                seen.add((x, y))
-                group: set[tuple[int, int]] = set()
-                while q:
-                    px, py = q.popleft()
-                    group.add((px, py))
-                    for nx, ny in ((px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)):
-                        if 0 <= nx < 96 and 0 <= ny < 96 and raw[ny][nx] and (nx, ny) not in seen:
-                            seen.add((nx, ny))
-                            q.append((nx, ny))
-                if len(group) > len(largest):
-                    largest = group
-        if len(largest) < 96 * 96 * 0.02:
-            raise ValueError("Could not separate product from background. Use a plain, evenly lit background.")
-        m = Image.new("L", (96, 96), 0)
-        mp = m.load()
-        for px, py in largest:
-            mp[px, py] = 255
-        mask_img = m.resize(orig.size, Image.Resampling.BILINEAR)
-
-    bin_mask = mask_img.point(lambda p: 255 if p > 96 else 0)
-    bbox = bin_mask.getbbox()
-    if not bbox:
-        raise ValueError("Empty product silhouette.")
-
-    cropped_rgb = orig.crop(bbox)
-    cropped_mask = bin_mask.crop(bbox)
-    w, h = cropped_rgb.size
-    pad = max(w, h)
-    target_inner = int(size * 0.78)
-    new_w = max(1, int(round(w / pad * target_inner)))
-    new_h = max(1, int(round(h / pad * target_inner)))
-
-    rgb_sq = Image.new("RGB", (size, size), (240, 240, 240))
-    mask_sq = Image.new("L", (size, size), 0)
-    ox = (size - new_w) // 2
-    oy = (size - new_h) // 2
-    rgb_sq.paste(cropped_rgb.resize((new_w, new_h), Image.Resampling.BILINEAR), (ox, oy))
-    mask_sq.paste(cropped_mask.resize((new_w, new_h), Image.Resampling.NEAREST), (ox, oy))
-    return mask_sq, rgb_sq
-
-
-def _build_smooth_numpy(
-    side_views: list[tuple[float, Image.Image, Image.Image]],
-    top_rgb: Image.Image | None,
-    output: Path,
-    scale: tuple[float, float, float],
-) -> dict[str, Any]:
-    import numpy as np  # type: ignore
-    import trimesh  # type: ignore
-    from scipy.ndimage import binary_closing, binary_fill_holes, gaussian_filter  # type: ignore
-    from skimage.measure import marching_cubes  # type: ignore
-
-    n = GRID_SIZE
-    coords = np.linspace(-1.0, 1.0, n, dtype=np.float32)
-    # Grid axes: [X, Y, Z]
-    X, Y, Z = np.meshgrid(coords, coords, coords, indexing="ij")
-    occ = np.ones((n, n, n), dtype=bool)
-    v_idx = np.clip(np.rint((1.0 - (Y + 1.0) * 0.5) * (n - 1)).astype(np.int32), 0, n - 1)
-
-    side_arrays: list[tuple[float, np.ndarray, np.ndarray]] = []
-    for az, mask_img, rgb_img in side_views:
-        m_arr = binary_fill_holes(np.asarray(mask_img, dtype=np.uint8) > 96)
-        r_arr = np.asarray(rgb_img, dtype=np.uint8)
-        rad = math.radians(az)
-        u_norm = X * math.cos(rad) + Z * math.sin(rad)
-        u_idx = np.clip(np.rint((u_norm + 1.0) * 0.5 * (n - 1)).astype(np.int32), 0, n - 1)
-        occ &= m_arr[v_idx, u_idx]
-        side_arrays.append((az, m_arr, r_arr))
-
-    if int(occ.sum()) < 120:
-        raise ValueError("The angled silhouettes did not overlap enough to form a 3D model.")
-
-    # Constrained gap completion (1-voxel morphological closing) + gentle Gaussian smoothing for Marching Cubes
-    occ = binary_closing(occ, iterations=1)
-    padded = np.pad(occ.astype(np.float32), 1, mode="constant", constant_values=0.0)
-    field = gaussian_filter(padded, sigma=0.9)
-
-    verts, faces, normals, _ = marching_cubes(field, level=0.45)
-    # Normalize vertices from [1, n] back to [-1, 1]
-    verts = (verts - 1.0) / (n - 1) * 2.0 - 1.0
-    verts[:, 0] *= scale[0]
-    verts[:, 1] *= scale[1]
-    verts[:, 2] *= scale[2]
-
-    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-    trimesh.smoothing.filter_taubin(mesh, iterations=6)
-    mesh.fix_normals()
-
-    v_pos = mesh.vertices
-    v_norm = mesh.vertex_normals
-    v_colors = np.zeros((len(v_pos), 4), dtype=np.uint8)
-    v_colors[:, 3] = 255
-
-    top_arr = np.asarray(top_rgb, dtype=np.uint8) if top_rgb is not None else None
-    cam_dirs = [(-math.sin(math.radians(az)), -math.cos(math.radians(az))) for az, _, _ in side_arrays]
-
-    for i in range(len(v_pos)):
-        px, py, pz = v_pos[i]
-        nx, ny, nz = v_norm[i]
-        if top_arr is not None and ny > 0.65:
-            tx = max(0, min(n - 1, int(round((px / scale[0] + 1.0) * 0.5 * (n - 1)))))
-            tz = max(0, min(n - 1, int(round((pz / scale[2] + 1.0) * 0.5 * (n - 1)))))
-            v_colors[i, :3] = top_arr[tz, tx]
-            continue
-
-        # Normal-weighted blend across top 2 closest camera angles
-        weights = []
-        for idx, (az, _, r_arr) in enumerate(side_arrays):
-            dx, dz = cam_dirs[idx]
-            dot = max(0.02, dx * nx + dz * nz)
-            weights.append((dot, az, r_arr))
-        weights.sort(key=lambda t: t[0], reverse=True)
-
-        w_sum = 0.0
-        r_acc = g_acc = b_acc = 0.0
-        for dot, az, r_arr in weights[:2]:
-            rad = math.radians(az)
-            u_norm = (px / scale[0]) * math.cos(rad) + (pz / scale[2]) * math.sin(rad)
-            u = max(0, min(n - 1, int(round((u_norm + 1.0) * 0.5 * (n - 1)))))
-            v = max(0, min(n - 1, int(round((1.0 - (py / scale[1] + 1.0) * 0.5) * (n - 1)))))
-            cr, cg, cb = r_arr[v, u]
-            r_acc += float(cr) * dot
-            g_acc += float(cg) * dot
-            b_acc += float(cb) * dot
-            w_sum += dot
-        v_colors[i, :3] = [int(r_acc / w_sum), int(g_acc / w_sum), int(b_acc / w_sum)]
-
-    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=v_colors)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    tmp = output.with_suffix(".glb.tmp")
-    mesh.export(tmp, file_type="glb")
-    tmp.replace(output)
-
-    return {
-        "quality": "smooth_multi_view" if len(side_views) >= 4 else "rough_smooth",
-        "worker": "cpu_marching_cubes",
-        "views_used": len(side_views) + (1 if top_rgb else 0),
-        "vertices": len(mesh.vertices),
-        "faces": len(mesh.faces),
-        "file_bytes": output.stat().st_size,
-    }
+def _ensure_cli() -> Path:
+    if CLI_BIN.is_file():
+        return CLI_BIN
+    if not shutil.which("swiftc"):
+        raise ValueError("Apple RealityKit requires macOS with Xcode Command Line Tools (swiftc).")
+    subprocess.run(
+        ["swiftc", "-O", "-parse-as-library", str(CLI_SRC), "-o", str(CLI_BIN)],
+        check=True,
+        timeout=120,
+        capture_output=True,
+    )
+    return CLI_BIN
 
 
 def build_glb_from_views(
@@ -206,70 +41,58 @@ def build_glb_from_views(
     product_name: str = "",
     product_description: str = "",
 ) -> dict[str, Any]:
-    """Build a smooth vertex-colored .glb (or delegate to optional HQ/GPU worker)."""
-    hq_url = setting("MODEL_3D_HQ_URL") or setting("MODEL_3D_GPU_URL")
-    if hq_url:
-        try:
-            payload = {
-                "product_name": product_name,
-                "product_description": product_description,
-                "views": [
-                    {
-                        "angle": v.get("angle", "orbit"),
-                        "azimuth_deg": v.get("azimuth_deg"),
-                        "elevation_deg": v.get("elevation_deg"),
-                        "data_base64": base64.b64encode(Path(v["path"]).read_bytes()).decode("ascii"),
-                    }
-                    for v in views[:49]
-                ],
-            }
-            headers = {}
-            if tok := setting("MODEL_3D_HQ_TOKEN") or setting("GPU_TOKEN"):
-                headers["Authorization"] = f"Bearer {tok}"
-            with httpx.Client(timeout=300) as client:
-                r = client.post(hq_url.rstrip("/") + "/build", json=payload, headers=headers)
-                r.raise_for_status()
-                glb_b64 = r.json().get("glb_base64")
-                if not glb_b64:
-                    raise ValueError("3D GPU worker returned an empty model.")
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_bytes(base64.b64decode(glb_b64))
-                return {"quality": "high_hq", "worker": "triposr_gpu", "file_bytes": output.stat().st_size}
-        except Exception as exc:
-            raise ValueError(f"3D GPU worker is offline or failed ({exc}). Start the GPU worker and retry.") from exc
+    """Build a UV-textured .glb strictly using Apple RealityKit PhotogrammetrySession on macOS."""
+    if len(views) < 4:
+        raise ValueError("Apple RealityKit requires at least 4 overlapping photos (12–25+ recommended for best results).")
 
-    raise ValueError("3D GPU worker is not configured (MODEL_3D_GPU_URL). Start the GPU worker and retry.")
+    cli = _ensure_cli()
+    detail = setting("REALITYKIT_DETAIL", "medium").lower()
+    if detail not in ("reduced", "medium", "full"):
+        detail = "medium"
 
-    side_views: list[tuple[float, Image.Image, Image.Image]] = []
-    top_rgb: Image.Image | None = None
+    import trimesh  # type: ignore
 
-    for v in views:
-        ang = str(v.get("angle", "other"))
-        elev = v.get("elevation_deg")
-        is_top = ang == "top" or (elev is not None and float(elev) > 55)
-        if is_top:
-            _, top_rgb = _segment_and_center(Path(v["path"]), GRID_SIZE)
-            continue
-
-        az = v.get("azimuth_deg")
-        if az is None:
-            if ang in ANGLE_AZIMUTH:
-                az = ANGLE_AZIMUTH[ang]
-            elif ang.startswith("orbit_"):
-                try:
-                    az = float(ang.split("_", 1)[1])
-                except ValueError:
-                    continue
-            else:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        in_dir = root / "photos"
+        in_dir.mkdir()
+        for i, v in enumerate(views[:49]):
+            src = Path(v["path"])
+            if not src.is_file():
                 continue
-        mask_img, rgb_img = _segment_and_center(Path(v["path"]), GRID_SIZE)
-        side_views.append((float(az) % 360.0, mask_img, rgb_img))
+            with Image.open(src) as im:
+                clean = ImageOps.exif_transpose(im).convert("RGB")
+                clean.save(in_dir / f"img_{i:03d}.jpg", format="JPEG", quality=95)
 
-    distinct_az = {round(az / 20.0) for az, _, _ in side_views}
-    if len(distinct_az) < 2:
-        raise ValueError("Tag at least 2 different angles (e.g. front + left/right) before building the 3D model.")
+        obj_path = root / "model.obj"
+        proc = subprocess.run(
+            [str(cli), str(in_dir), str(obj_path), detail],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if proc.returncode != 0 or not obj_path.is_file():
+            err = (proc.stderr or proc.stdout or "Photogrammetry failed.").strip().splitlines()[-1]
+            raise ValueError(
+                f"RealityKit could not reconstruct this scan ({err}). "
+                "Use 12–25+ sharp overlapping photos around the product on a plain matte surface."
+            )
 
-    return _build_smooth_numpy(side_views, top_rgb, output, scale)
+        scene = trimesh.load(str(obj_path), force="scene")
+        if scale != (1.0, 1.0, 1.0):
+            scene.apply_scale(scale)
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        tmp_glb = output.with_suffix(".glb.tmp")
+        scene.export(str(tmp_glb), file_type="glb")
+        tmp_glb.replace(output)
+
+    return {
+        "quality": f"realitykit_{detail}",
+        "worker": "apple_realitykit",
+        "views_used": len(views[:49]),
+        "file_bytes": output.stat().st_size,
+    }
 
 
 def apply_ai_edit(glb_path: Path, instruction: str) -> dict[str, Any]:

@@ -67,11 +67,14 @@ class VideoGenIn(BaseModel):
 
 @app.get("/health")
 def health():
+    from engines.model_3d.engine import CLI_BIN
+
     return {
         "ok": True,
         "node": "mac_engine_server",
         "engines": ["model_3d", "pixel_preview", "video_gen"],
-        "hq_3d_configured": bool(setting("MODEL_3D_HQ_URL") or setting("MODEL_3D_GPU_URL")),
+        "model_3d_backend": "apple_realitykit",
+        "realitykit_ready": CLI_BIN.is_file(),
         "gpu_video_configured": bool(setting("GPU_URL")),
     }
 

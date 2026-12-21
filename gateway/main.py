@@ -84,7 +84,7 @@ def health():
         "media_dir": str(media_root()),
         "mac_engine_node": {"configured": bool(mac_url), "online": mac_ok},
         "engines": {
-            "model_3d": {"ready": mac_ok or True, "hq_worker": bool(setting("MODEL_3D_HQ_URL"))},
+            "model_3d": {"ready": mac_ok or True, "backend": "apple_realitykit"},
             "storyboard_chat": {"ready": bool(setting("VELONA_API_KEY"))},
             "pixel_preview": {"ready": mac_ok or bool(shutil.which("ffmpeg"))},
             "video_gen": {"ready": mac_ok or bool(shutil.which("ffmpeg")), "gpu_worker": bool(setting("GPU_URL"))},

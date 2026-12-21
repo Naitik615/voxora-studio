@@ -238,10 +238,15 @@ function ProductCard({
         <button className="secondary" disabled={busy || photos.length === 0} onClick={analyze}>
           Analyze with AI
         </button>
-        <button className="primary" disabled={busy || photos.length < 2 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
-          {['queued', 'running'].includes(modelJob.state) ? 'Building 3D…' : 'Build 3D Model'}
+        <button className="primary" disabled={busy || photos.length < 4 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
+          {['queued', 'running'].includes(modelJob.state) ? 'Building 3D (RealityKit)…' : 'Build 3D Model'}
         </button>
       </div>
+      {photos.length < 12 && (
+        <small className="hint">
+          Apple RealityKit works best with 12–25+ overlapping photos around the product on a plain matte surface (minimum 4).
+        </small>
+      )}
 
       {modelJob.state === 'failed' && <p style={{ color: '#c62828' }}>{modelJob.error}</p>}
 

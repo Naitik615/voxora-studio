@@ -8,4 +8,6 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
+engines/model_3d/realitykit_cli
+
 
