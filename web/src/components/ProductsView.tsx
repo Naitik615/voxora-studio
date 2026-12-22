@@ -261,10 +261,14 @@ function ProductCard({
           setModelJob({ state: 'done' });
           setModelVersion((v) => v + 1);
           void loadDetails();
-          void onRefresh();
         }}
       />
 
+      <details style={{ marginTop: 12 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 13, color: '#475569', fontWeight: 600 }}>
+          Advanced: Multi-Photo RealityKit Scan &amp; Template Form
+        </summary>
+        <div style={{ marginTop: 10 }}>
       <ProceduralModelForm saved={modelDetails.method === 'procedural' ? modelDetails.specification : undefined} productId={product.id} disabled={photos.length === 0 || busy || ['queued', 'running'].includes(modelJob.state)} onBuilt={setModelJob} />
       {maskPhotoId && photos.find(p => p.id === maskPhotoId) && <JewelryMaskEditor
         key={maskPhotoId} productId={product.id} photo={photos.find(p => p.id === maskPhotoId)!}
@@ -284,6 +288,8 @@ function ProductCard({
       )}
 
       <small className="hint">{photos.filter(p => p.mask_approved).length}/{photos.length} manually approved — any unmasked photos are auto-segmented by SAM 2.1 during 3D build.</small>
+        </div>
+      </details>
       {modelJob.state === 'done' && Array.isArray((modelJob.result?.preflight as { warnings?: unknown[] } | undefined)?.warnings) &&
         ((modelJob.result?.preflight as { warnings: string[] }).warnings).map((warning, i) => <p className="hint" key={i}>{warning}</p>)}
       {modelJob.state === 'failed' && <p style={{ color: '#c62828' }}>{modelJob.error}</p>}

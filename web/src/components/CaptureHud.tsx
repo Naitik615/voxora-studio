@@ -14,9 +14,11 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const startingRef = useRef(false);
+  const grantedRef = useRef(false);
+  const uploadingRef = useRef(false);
 
   const [session, setSession] = useState<CaptureStatus | null>(null);
-  const [cameraGranted, setCameraGranted] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -29,39 +31,51 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   }
 
   async function startCamera() {
+    if (startingRef.current || streamRef.current) return;
+    startingRef.current = true;
     try {
       setErrorMsg('');
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
-      streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        await videoRef.current.play().catch(() => {});
       }
-      setCameraGranted(true);
+      grantedRef.current = true;
       setCameraActive(true);
     } catch {
       setErrorMsg('Camera permission denied or HTTPS required.');
+    } finally {
+      startingRef.current = false;
     }
   }
 
   useEffect(() => () => stopCamera(), []);
 
-  // Poll capture session every 1.5s to sync camera ON / Rest state with desktop AI
+  // Attach stream if video element mounted after stream was acquired
+  useEffect(() => {
+    if (cameraActive && streamRef.current && videoRef.current && videoRef.current.srcObject !== streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      void videoRef.current.play().catch(() => {});
+    }
+  }, [cameraActive]);
+
+  // Stable 1.8s poll without tearing down on upload state changes
   useEffect(() => {
     let alive = true;
     const poll = async () => {
+      if (uploadingRef.current) return;
       try {
         const s = await api<CaptureStatus>(`/capture/${token}`);
-        if (!alive) return;
+        if (!alive || uploadingRef.current) return;
         setSession(s);
         const wantsShot = s.session_state === 'awaiting_shot' && Boolean(s.requested_shot?.trim());
         if (!wantsShot && streamRef.current) {
           stopCamera();
-        } else if (wantsShot && cameraGranted && !streamRef.current && !uploading) {
+        } else if (wantsShot && grantedRef.current && !streamRef.current) {
           void startCamera();
         }
       } catch {
@@ -69,15 +83,16 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       }
     };
     void poll();
-    const timer = setInterval(poll, 1500);
+    const timer = setInterval(poll, 1800);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, [token, cameraGranted, uploading]);
+  }, [token]);
 
   async function snapShot() {
-    if (!videoRef.current || !canvasRef.current || uploading) return;
+    if (!videoRef.current || !canvasRef.current || uploadingRef.current) return;
+    uploadingRef.current = true;
     setUploading(true);
     setErrorMsg('');
     try {
@@ -88,8 +103,8 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       const ctx = c.getContext('2d');
       if (!ctx) return;
       ctx.drawImage(v, 0, 0, c.width, c.height);
-      const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.92));
-      stopCamera(); // Immediately enter rest state while AI analyzes and updates 3D model
+      const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.9));
+      stopCamera(); // Rest camera while AI analyzes and updates 3D model
       if (!blob) return;
 
       const form = new FormData();
@@ -112,10 +127,14 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
               }
             : prev,
         );
+        if (nextShot && grantedRef.current) {
+          void startCamera();
+        }
       }
     } catch {
       setErrorMsg('Connection interrupted. Please retry.');
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
     }
   }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { api, apiUrl } from '../api';
 import { ModelViewer } from './ModelViewer';
@@ -38,30 +38,37 @@ export function ProductBuilder({
   const [captureToken, setCaptureToken] = useState('');
   const [modelVer, setModelVer] = useState(1);
   const [err, setErr] = useState('');
+  const lastHistLenRef = useRef<number>(-1);
+  const chatEndRef = useRef<HTMLDivElement>(null);
 
-  async function fetchState(bumpModel = false) {
+  async function fetchState() {
     const data = await api<BuilderState>(`/products/${productId}/builder`);
-    setState((prev) => {
-      if (bumpModel || (data.has_model && prev && data.history.length !== prev.history.length)) {
-        setModelVer((v) => v + 1);
-        onModelUpdated();
-      }
-      return data;
-    });
+    const changed = lastHistLenRef.current !== -1 && data.history.length !== lastHistLenRef.current;
+    lastHistLenRef.current = data.history.length;
+    setState(data);
+    if (changed && data.has_model) {
+      setModelVer((v) => v + 1);
+      onModelUpdated();
+    }
   }
 
   useEffect(() => {
-    void fetchState(false);
+    lastHistLenRef.current = -1;
+    void fetchState();
   }, [productId]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [state?.history.length]);
 
   // Poll every 2.5s while phone QR is active so phone shots appear live in chat + 3D panel
   useEffect(() => {
     if (!captureToken) return;
     const t = setInterval(() => {
-      void fetchState(false);
+      if (!busy) void fetchState();
     }, 2500);
     return () => clearInterval(t);
-  }, [captureToken, productId]);
+  }, [captureToken, productId, busy]);
 
   async function startQr() {
     const res = await api<{ token: string; capture_path: string }>(`/products/${productId}/capture-session`, {
@@ -91,6 +98,7 @@ export function ProductBuilder({
         throw new Error(d.detail || 'Builder update failed');
       }
       const next: BuilderState = await res.json();
+      lastHistLenRef.current = next.history.length;
       setState(next);
       setMessage('');
       if (next.has_model) {
@@ -159,6 +167,7 @@ export function ProductBuilder({
               {m.content}
             </div>
           ))}
+          <div ref={chatEndRef} />
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
