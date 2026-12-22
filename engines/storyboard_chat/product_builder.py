@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 from typing import Any
 
 from PIL import Image, ImageOps
@@ -141,41 +142,74 @@ def process_builder_turn(
         msgs.append({"role": "user", "content": context_msg})
 
     parsed: dict[str, Any] = {}
+    photo_turns = sum(1 for m in history if "[Sent a new product photo]" in str(m.get("content", ""))) + (1 if image_bytes else 0)
     try:
         raw = _complete(system, msgs, 1600)
         res = _parse_json(raw)
         if isinstance(res, dict):
             parsed = res
-    except Exception:
+    except Exception as exc:
+        logging.warning("Product builder AI fallback triggered: %s", exc)
         if image_bytes is not None:
+            default_next = (
+                "Side view showing thickness and back setting"
+                if photo_turns <= 1
+                else "Back view or close-up of the main stones"
+                if photo_turns == 2
+                else ""
+            )
             parsed = {
-                "reply": "Got that photo! I've added it to your product. Send another angle or tell me what to adjust in the 3D model.",
+                "reply": f"Got Photo #{photo_turns}! Next, please send: {default_next}" if default_next else "Got that photo! Your 3D preview is updated — let me know if you want any tweaks.",
                 "spec_patch": {},
-                "requested_shot": "",
-                "progress_pct": min(100, 40 + len(history) * 15),
-                "ready_to_confirm": len(history) >= 3,
+                "requested_shot": default_next,
+                "progress_pct": min(100, photo_turns * 35),
+                "ready_to_confirm": photo_turns >= 3,
             }
         else:
-            # Smart text fallback if user asked to wake phone camera
             low = user_message.lower()
-            req = "Front photo of the product" if "front" in low else "Another clear angle of the product" if any(w in low for w in ("photo", "shot", "request", "camera")) else ""
+            req = (
+                "Front photo of the product"
+                if "front" in low
+                else "Back view of the product"
+                if "back" in low
+                else "Side view showing thickness and setting"
+                if any(w in low for w in ("side", "angle", "next", "view", "photo", "shot", "request", "camera"))
+                else ""
+            )
             parsed = {
                 "reply": f"Sure — I've opened your phone camera for: {req}" if req else "Got it! Let me know what shape, stone, or color change you'd like in the 3D model.",
                 "spec_patch": {},
                 "requested_shot": req,
-                "progress_pct": min(100, 30 + len(history) * 10),
-                "ready_to_confirm": not req,
+                "progress_pct": min(100, max(30, photo_turns * 35)),
+                "ready_to_confirm": not req and photo_turns >= 3,
             }
 
     new_spec = _merge_spec(spec, parsed.get("spec_patch") or {})
-    pct = max(0, min(100, int(float(parsed.get("progress_pct", 40 if image_bytes else 20)))))
+    pct = max(0, min(100, int(float(parsed.get("progress_pct", 35 if image_bytes else 20)))))
     req_shot = str(parsed.get("requested_shot") or "").strip()[:140]
     ready = bool(parsed.get("ready_to_confirm", False)) or pct >= 90
+
+    # Enforce multi-angle progression: never finish after just 1 or 2 photos
+    if photo_turns < 3 and "done" not in user_message.lower() and "finish" not in user_message.lower():
+        ready = False
+        if photo_turns == 1:
+            pct = min(pct, 40)
+            if not req_shot:
+                req_shot = "Side profile view showing thickness and back post/band"
+        elif photo_turns == 2:
+            pct = min(pct, 75)
+            if not req_shot:
+                req_shot = "Back view or close-up of the main stone setting"
+
     if ready and not req_shot:
         pct = 100
 
+    reply = str(parsed.get("reply") or "Updated your 3D preview from the latest input.")[:1000]
+    if req_shot and req_shot.lower() not in reply.lower() and photo_turns < 3 and image_bytes is not None:
+        reply = f"{reply} Next, please send: {req_shot}"
+
     return {
-        "reply": str(parsed.get("reply") or "Updated your 3D preview from the latest input.")[:1000],
+        "reply": reply,
         "spec": new_spec,
         "requested_shot": req_shot,
         "progress_pct": pct,
