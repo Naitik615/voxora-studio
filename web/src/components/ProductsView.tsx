@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { api, apiUrl, jsonReq } from '../api';
 import type { JobStatus, Photo, Product, ProductProfile } from '../types';
 import { ModelViewer } from './ModelViewer';
+import { JewelryMaskEditor } from './JewelryMaskEditor';
 
 function ProductCard({
   product,
@@ -13,6 +14,7 @@ function ProductCard({
   onRefresh: () => Promise<void>;
   onOpenCapture: (token: string) => void;
 }) {
+  const [maskPhotoId, setMaskPhotoId] = useState<string | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [angle, setAngle] = useState('front');
   const [profile, setProfile] = useState<ProductProfile | null>(null);
@@ -215,6 +217,16 @@ function ProductCard({
           {photos.map((p) => (
             <div className="photo-item" key={p.id}>
               <img src={apiUrl(`/products/${product.id}/photos/${p.id}`)} alt={p.angle} />
+              <button className="text-btn" disabled={['queued', 'running'].includes(modelJob.state)} onClick={async () => {
+                try {
+                  await api(`/products/${product.id}/photos/${p.id}`, { method: 'DELETE' });
+                  if (maskPhotoId === p.id) setMaskPhotoId(null);
+                  await loadDetails(); await onRefresh();
+                } catch (error) { setMsg(error instanceof Error ? error.message : 'Could not remove photo'); }
+              }}>Remove photo</button>
+              <button className="secondary" onClick={() => setMaskPhotoId(p.id)}>
+                {p.mask_approved ? '✓ Mask approved' : 'Review jewelry mask'}
+              </button>
               <select
                 value={p.angle}
                 onChange={(e) => changePhotoAngle(p.id, e.target.value).catch((err) => setMsg(err.message))}
@@ -234,20 +246,26 @@ function ProductCard({
         </div>
       )}
 
+      {maskPhotoId && photos.find(p => p.id === maskPhotoId) && <JewelryMaskEditor
+        key={maskPhotoId} productId={product.id} photo={photos.find(p => p.id === maskPhotoId)!}
+        onSaved={loadDetails} onClose={() => setMaskPhotoId(null)} />}
       <div className="controls">
         <button className="secondary" disabled={busy || photos.length === 0} onClick={analyze}>
           Analyze with AI
         </button>
-        <button className="primary" disabled={busy || photos.length === 0 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
+        <button className="primary" disabled={busy || photos.length < 12 || photos.length > 80 || photos.some(p => !p.mask_approved) || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
           {['queued', 'running'].includes(modelJob.state) ? 'Building 3D (RealityKit)…' : 'Build 3D Model'}
         </button>
       </div>
       {photos.length < 12 && (
         <small className="hint">
-          Apple RealityKit works best with 12–25+ overlapping photos around the product on a plain matte surface (minimum 4).
+          Use 12–80 overlapping photos, ideally 40–80 for a detailed scan. Keep the jewelry fixed on a matte support and approve every photo mask. More photos do not guarantee a complete model.
         </small>
       )}
 
+      <small className="hint">{photos.filter(p => p.mask_approved).length}/{photos.length} masks approved. Inspect the model against your photos before confirming; hidden surfaces and true dimensions are not verified.</small>
+      {modelJob.state === 'done' && Array.isArray((modelJob.result?.preflight as { warnings?: unknown[] } | undefined)?.warnings) &&
+        ((modelJob.result?.preflight as { warnings: string[] }).warnings).map((warning, i) => <p className="hint" key={i}>{warning}</p>)}
       {modelJob.state === 'failed' && <p style={{ color: '#c62828' }}>{modelJob.error}</p>}
 
       {profile && (

@@ -19,7 +19,7 @@ function angleDelta(a: number, b: number): number {
   return Math.abs((((a - b + 180) % 360) + 360) % 360 - 180);
 }
 
-const MAX_SHOTS = 24;
+const MAX_SHOTS = 80;
 const VIEW_KEYS = ['front', 'right', 'back', 'left', 'top'] as const;
 
 type CoverageResult = {
@@ -42,10 +42,12 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [coveredViews, setCoveredViews] = useState<string[]>([]);
   const [analyzing, setAnalyzing] = useState(false);
   const [done, setDone] = useState(false);
-  const [hint, setHint] = useState('Place item on a plain matte table in even light, then tap Start Camera');
+  const [hint, setHint] = useState('Fix the jewelry on a matte support in soft light. Keep hands out of view, then start the camera.');
 
   const orientRef = useRef<{ alpha: number; beta: number; hasGyro: boolean }>({ alpha: 0, beta: 45, hasGyro: false });
-  const baseAlphaRef = useRef<number | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const finishingRef = useRef(false);
+  useEffect(() => () => { streamRef.current?.getTracks().forEach(track => track.stop()); }, []);
   const lastSnapOrientRef = useRef<{ alpha: number; beta: number } | null>(null);
   const lastSnapTimeRef = useRef<number>(0);
   const busySnapRef = useRef(false);
@@ -72,6 +74,8 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false,
       });
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
@@ -99,16 +103,21 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   }, [cameraReady]);
 
   async function finishScan() {
-    if (doneRef.current) return;
-    doneRef.current = true;
+    if (doneRef.current || finishingRef.current || busySnapRef.current) return;
+    finishingRef.current = true;
     setScanning(false);
-    await fetch(apiUrl(`/capture/${token}/complete`), { method: 'POST' }).catch(() => {});
-    setCoveragePct(100);
-    setDone(true);
-    setHint('✓ Scan complete! Close this tab and click Build 3D Model on your computer.');
+    try {
+      await api(`/capture/${token}/complete`, { method: 'POST' });
+      doneRef.current = true;
+      setDone(true);
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      setHint('Photos saved. Review jewelry masks on your computer, then build and inspect the model.');
+    } catch (error) {
+      setHint(error instanceof Error ? error.message : 'Could not finish. Try again.');
+    } finally { finishingRef.current = false; }
   }
 
-  async function snapFrame(az: number, el: number, label: string) {
+  async function snapFrame(label: string) {
     if (!videoRef.current || !canvasRef.current || busySnapRef.current || doneRef.current) return;
     busySnapRef.current = true;
     try {
@@ -125,16 +134,21 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       const form = new FormData();
       form.append('file', blob, `${label}.jpg`);
       form.append('angle', label);
-      form.append('azimuth_deg', String(Math.round(az)));
-      form.append('elevation_deg', String(Math.round(el)));
+      // Device orientation is not a calibrated camera pose; do not invent angles.
       const res = await fetch(apiUrl(`/capture/${token}/photos`), { method: 'POST', body: form });
       if (res.ok) {
         uploadedRef.current += 1;
         setUploaded(uploadedRef.current);
         if (uploadedRef.current >= MAX_SHOTS) {
-          await finishScan();
+          setScanning(false);
+          setHint('80-photo limit reached. Finish and review this scan on your computer.');
         }
+      } else {
+        const error = await res.json().catch(() => ({}));
+        setHint(error.detail || 'Upload failed. Hold steady and try again.');
       }
+    } catch {
+      setHint('Upload interrupted. Check your connection.');
     } finally {
       busySnapRef.current = false;
     }
@@ -142,14 +156,14 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
   // Continuous sharp frame capture loop (250ms tick)
   useEffect(() => {
-    if (!scanning || done) return;
+    if (!scanning || done || uploadedRef.current >= MAX_SHOTS) return;
     const probe = document.createElement('canvas');
     probe.width = 120;
     probe.height = 90;
     const pctx = probe.getContext('2d');
 
     const timer = setInterval(async () => {
-      if (!videoRef.current || !pctx || busySnapRef.current || doneRef.current) return;
+      if (!videoRef.current || !pctx || busySnapRef.current || doneRef.current || finishingRef.current || uploadedRef.current >= MAX_SHOTS) return;
       const now = Date.now();
       if (now - lastSnapTimeRef.current < 550) return;
 
@@ -170,25 +184,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
       if (!movedEnough) return;
 
-      if (baseAlphaRef.current === null) {
-        baseAlphaRef.current = cur.alpha;
-      }
       lastSnapOrientRef.current = { alpha: cur.alpha, beta: cur.beta };
       lastSnapTimeRef.current = now;
-
-      const count = uploadedRef.current;
-      const relAz = cur.hasGyro
-        ? (cur.alpha - (baseAlphaRef.current ?? cur.alpha) + 360) % 360
-        : (count * 24) % 360;
-      const relEl = cur.hasGyro
-        ? Math.max(5, Math.min(85, Math.round(90 - Math.max(0, Math.min(85, cur.beta)))))
-        : count >= 14
-          ? 70
-          : 22;
-
-      const isTop = relEl >= 55 || count >= 16;
-      const label = count === 0 ? 'front' : isTop ? 'top' : `orbit_${Math.round(relAz / 15) * 15 % 360}`;
-      await snapFrame(relAz, relEl, label);
+      await snapFrame('other');
     }, 250);
 
     return () => clearInterval(timer);
@@ -211,9 +209,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
           setCoveragePct(data.coverage_pct);
           setCoveredViews(data.covered_views || []);
           if (data.instruction) setHint(data.instruction);
-          if (data.ready && uploadedRef.current >= 12) {
-            await finishScan();
-          }
+          // Vision guidance never automatically ends or certifies a scan.
         }
       } catch {
         // Keep scanning smoothly if a single analysis check drops
@@ -226,7 +222,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     return () => clearInterval(analyzer);
   }, [scanning, done, token]);
 
-  const progressWidth = done ? 100 : Math.max(coveragePct, Math.min(95, (uploaded / 20) * 100));
+  const progressWidth = Math.min(95, Math.max(0, coveragePct));
 
   return (
     <div className="capture-shell">
@@ -236,7 +232,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <strong>
-              {productName} · {uploaded} frames · {done ? 100 : coveragePct}% covered
+              {productName} · {uploaded} photos · {done ? 'Saved for review' : 'AI view estimate'}
             </strong>
             {onExit && (
               <button className="secondary" onClick={onExit} style={{ padding: '5px 10px', fontSize: 12 }}>
@@ -285,9 +281,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
             </button>
           ) : !scanning && !done ? (
             <button
+              disabled={uploaded >= MAX_SHOTS}
               className="primary"
               onClick={() => {
-                baseAlphaRef.current = null;
                 lastSnapOrientRef.current = null;
                 lastSnapTimeRef.current = 0;
                 lastAnalyzedCountRef.current = 0;
@@ -299,14 +295,15 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
               Start Dynamic Sweep
             </button>
           ) : !done ? (
-            <button className="secondary" disabled={uploaded < 8} onClick={finishScan}>
-              {uploaded < 8 ? `Keep sweeping (${uploaded}/8 min)` : `Finish Scan (${uploaded} frames)`}
+            <button className="secondary" disabled={uploaded < 12} onClick={finishScan}>
+              {uploaded < 12 ? `Keep sweeping (${uploaded}/12 min)` : `Finish Scan (${uploaded} frames)`}
             </button>
           ) : (
             <div style={{ textAlign: 'center', fontSize: 13, color: '#e2e8f0' }}>
               <strong>{uploaded} frames uploaded to studio</strong>
             </div>
           )}
+          {!scanning && !done && uploaded >= 12 && <button className="secondary" onClick={finishScan}>Finish and review {uploaded} photos</button>}
         </div>
       </div>
     </div>

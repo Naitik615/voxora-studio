@@ -19,6 +19,8 @@ export type Photo = {
   angle: string;
   azimuth_deg?: number | null;
   elevation_deg?: number | null;
+  mask_revision?: string | null;
+  mask_approved?: boolean;
 };
 
 export type ProductProfile = {

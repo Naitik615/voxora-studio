@@ -11,3 +11,5 @@ dist/
 engines/model_3d/realitykit_cli
 
 
+
+.models/

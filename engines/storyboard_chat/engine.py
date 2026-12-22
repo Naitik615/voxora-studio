@@ -150,47 +150,14 @@ def analyze_scan_coverage(
             "instruction": "Point at the front of the product and start sweeping slowly.",
         }
 
-    # Fast geometric baseline from recorded azimuth/elevation
-    geo_covered: set[str] = {"front"}
-    for p in photos:
-        ang = str(p.get("angle") or "")
-        el = p.get("elevation_deg")
-        az = p.get("azimuth_deg")
-        if ang == "top" or (el is not None and float(el) >= 55):
-            geo_covered.add("top")
-        elif ang in ("front", "right", "back", "left"):
-            geo_covered.add(ang)
-        elif az is not None:
-            a = float(az) % 360
-            if a < 45 or a >= 315:
-                geo_covered.add("front")
-            elif 45 <= a < 135:
-                geo_covered.add("right")
-            elif 135 <= a < 225:
-                geo_covered.add("back")
-            elif 225 <= a < 315:
-                geo_covered.add("left")
-
-    geo_pct = min(95, round((len(geo_covered) / 5) * 70 + min(total, 20) * 1.25))
-    geo_missing = [v for v in all_views if v not in geo_covered]
-
+    # Orientation and photo counts do not establish surface coverage.
+    fallback = {
+        "total_frames": total, "coverage_pct": 0, "covered_views": [],
+        "missing_views": list(all_views), "ready": False, "advisory": True,
+        "instruction": "Keep jewelry fixed. Move slowly around it, then capture a higher pass. Review before finishing.",
+    }
     if not setting("VELONA_API_KEY") or total < 2:
-        next_view = geo_missing[0] if geo_missing else "top"
-        instr_map = {
-            "right": "→ Move slowly around to the Right side",
-            "back": "↻ Keep sweeping around to the Back",
-            "left": "← Sweep around to the Left side",
-            "top": "↑ Tilt camera over the Top of the product",
-        }
-        ready = total >= 14 and len(geo_covered) >= 4
-        return {
-            "total_frames": total,
-            "coverage_pct": 100 if ready else geo_pct,
-            "covered_views": [v for v in all_views if v in geo_covered],
-            "missing_views": geo_missing,
-            "ready": ready,
-            "instruction": "✓ Full 3D coverage reached!" if ready else instr_map.get(next_view, "Sweep slowly around the product"),
-        }
+        return fallback
 
     # Sample up to 6 evenly spaced frames, resized to 384px for ~1s Vision response
     import io
@@ -210,8 +177,8 @@ def analyze_scan_coverage(
                 f"Total frames captured so far: {total}. Below are {len(sample)} evenly-spaced frames from start to now.\n"
                 "Inspect the actual images and determine which of the 5 key 3D views are clearly covered: "
                 "front, right, back, left, top.\n"
-                "Estimate overall 3D surface coverage_pct (0-100). "
-                "Set ready=true ONLY when total_frames >= 12 AND at least 4 of the 5 views (including back or top) are clearly covered.\n"
+                "Estimate only visible-view progress, not verified 3D surface coverage (0-95). "
+                "Always set ready=false. Do not declare the scan complete or infer hidden surfaces. Flag hands, moving chains, blur and glare.\n"
                 "Write 1 short, specific instruction (max 85 chars) telling the user what is covered and where to move next.\n"
                 'Return ONLY valid JSON: {"covered_views": [string], "coverage_pct": number, "ready": boolean, "instruction": string}'
             ),
@@ -239,37 +206,17 @@ def analyze_scan_coverage(
         res = _parse_json(raw)
         if isinstance(res, dict):
             ai_views = {str(v).lower().strip() for v in (res.get("covered_views") or []) if str(v).lower().strip() in all_views}
-            merged_views = [v for v in all_views if v in (ai_views | geo_covered)]
-            missing = [v for v in all_views if v not in merged_views]
-            pct = max(geo_pct, min(100, int(float(res.get("coverage_pct", geo_pct)))))
-            ready = bool(res.get("ready", False)) and total >= 12 and len(merged_views) >= 4
-            if total >= 20 and len(merged_views) >= 4:
-                ready = True
-            if ready:
-                pct = 100
-            instr = str(res.get("instruction") or "").strip()[:110]
-            if not instr:
-                instr = "✓ Full 3D coverage reached!" if ready else f"Covered {pct}% — move toward {missing[0] if missing else 'top'}"
             return {
                 "total_frames": total,
-                "coverage_pct": pct,
-                "covered_views": merged_views,
-                "missing_views": missing,
-                "ready": ready,
-                "instruction": instr,
+                "coverage_pct": max(0, min(95, int(float(res.get("coverage_pct", 0))))),
+                "covered_views": [v for v in all_views if v in ai_views],
+                "missing_views": [v for v in all_views if v not in ai_views],
+                "ready": False, "advisory": True,
+                "instruction": str(res.get("instruction") or fallback["instruction"])[:160],
             }
     except Exception:
         pass
-
-    ready = total >= 16 and len(geo_covered) >= 4
-    return {
-        "total_frames": total,
-        "coverage_pct": 100 if ready else geo_pct,
-        "covered_views": [v for v in all_views if v in geo_covered],
-        "missing_views": geo_missing,
-        "ready": ready,
-        "instruction": "✓ Full 3D coverage reached!" if ready else f"Covered {geo_pct}% — move toward {geo_missing[0] if geo_missing else 'top'}",
-    }
+    return fallback
 
 
 def audit_capture_next_step(

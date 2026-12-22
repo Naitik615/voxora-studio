@@ -47,11 +47,12 @@ def run_build_3d(
                 "azimuth_deg": v.get("azimuth_deg"),
                 "elevation_deg": v.get("elevation_deg"),
                 "data_base64": base64.b64encode(Path(v["path"]).read_bytes()).decode("ascii"),
+                "mask_base64": base64.b64encode(Path(v["mask_path"]).read_bytes()).decode("ascii"),
             }
-            for v in views[:49]
+            for v in views
         ],
     }
-    with httpx.Client(timeout=240) as client:
+    with httpx.Client(timeout=1500) as client:
         r = client.post(f"{base}/model_3d/build", json=payload, headers=_headers())
         if r.status_code >= 400:
             detail = r.json().get("detail") if "application/json" in r.headers.get("content-type", "") else r.text
@@ -137,3 +138,20 @@ def run_video_gen(package: dict[str, Any], clean_target: Path, preview_target: P
     preview_target.parent.mkdir(parents=True, exist_ok=True)
     preview_target.write_bytes(base64.b64decode(data["preview_base64"]))
     return data["info"]
+
+
+def run_segment(photo: Path, points: list[dict], target: Path) -> dict:
+    base = _execution_url()
+    if not base:
+        from engines.model_3d.segmentation import segment_photo
+        return segment_photo(photo, points, target)
+    with httpx.Client(timeout=180) as client:
+        response = client.post(f"{base}/model_3d/segment", headers=_headers(), json={
+            "data_base64": base64.b64encode(photo.read_bytes()).decode("ascii"), "points": points})
+        if response.status_code >= 400:
+            detail = response.json().get("detail") if "application/json" in response.headers.get("content-type", "") else "Segmentation worker unavailable."
+            raise RuntimeError(str(detail))
+        result = response.json()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(base64.b64decode(result["mask_base64"], validate=True))
+    return result["info"]

@@ -1,0 +1,5 @@
+# Install on the engine node only, in addition to the root requirements.
+# SAM's CUDA extension is optional; use SAM2_BUILD_CUDA=0 on macOS.
+torch==2.7.1
+torchvision==0.22.1
+SAM-2 @ git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4

@@ -86,6 +86,8 @@ def init_schema() -> None:
                 created_at timestamptz NOT NULL DEFAULT now()
             )"""
         )
+        c.execute("ALTER TABLE voxora_v2.product_photos ADD COLUMN IF NOT EXISTS mask_key text")
+        c.execute("ALTER TABLE voxora_v2.product_photos ADD COLUMN IF NOT EXISTS mask_approved boolean NOT NULL DEFAULT false")
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.capture_sessions (
                 token text PRIMARY KEY,

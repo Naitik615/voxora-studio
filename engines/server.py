@@ -5,7 +5,7 @@ import base64
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -32,12 +32,13 @@ class ViewPayload(BaseModel):
     azimuth_deg: float | None = None
     elevation_deg: float | None = None
     data_base64: str
+    mask_base64: str
 
 
 class Build3DIn(BaseModel):
     product_name: str = ""
     product_description: str = ""
-    views: list[ViewPayload] = Field(min_length=2, max_length=49)
+    views: list[ViewPayload] = Field(min_length=12, max_length=80)
 
 
 class Edit3DIn(BaseModel):
@@ -86,13 +87,16 @@ def api_build_3d(body: Build3DIn):
         views = []
         for i, v in enumerate(body.views):
             p = root / f"view-{i:02d}.jpg"
-            p.write_bytes(base64.b64decode(v.data_base64))
+            p.write_bytes(base64.b64decode(v.data_base64, validate=True))
+            mask = root / f"mask-{i:02d}.png"
+            mask.write_bytes(base64.b64decode(v.mask_base64, validate=True))
             views.append(
                 {
                     "angle": v.angle,
                     "azimuth_deg": v.azimuth_deg,
                     "elevation_deg": v.elevation_deg,
                     "path": str(p),
+                    "mask_path": str(mask),
                 }
             )
         out = root / "model.glb"
@@ -106,6 +110,32 @@ def api_build_3d(body: Build3DIn):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {"info": info, "glb_base64": base64.b64encode(out.read_bytes()).decode("ascii")}
+
+
+class MaskPoint(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    label: Literal[0, 1]
+
+
+class SegmentIn(BaseModel):
+    data_base64: str
+    points: list[MaskPoint] = Field(min_length=1, max_length=64)
+
+
+@app.post("/model_3d/segment", dependencies=[Depends(require_token)])
+def api_segment(body: SegmentIn):
+    from engines.model_3d.segmentation import segment_photo
+    with tempfile.TemporaryDirectory() as tmp:
+        photo, mask = Path(tmp) / "photo.png", Path(tmp) / "mask.png"
+        try:
+            photo.write_bytes(base64.b64decode(body.data_base64, validate=True))
+            info = segment_photo(photo, [p.model_dump() for p in body.points], mask)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {"mask_base64": base64.b64encode(mask.read_bytes()).decode("ascii"), "info": info}
 
 
 @app.post("/model_3d/edit", dependencies=[Depends(require_token)])

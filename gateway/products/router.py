@@ -5,6 +5,7 @@ import io
 import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -117,7 +118,7 @@ def _save_photo(
     if len(raw) > 25 * 1024 * 1024:
         raise HTTPException(413, "Maximum photo size is 25 MB.")
     try:
-        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
+        im = Image.open(io.BytesIO(raw))
         im.verify()
         im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
         if im.width * im.height > 50_000_000:
@@ -126,9 +127,9 @@ def _save_photo(
         raise HTTPException(400, "Upload a valid JPEG or PNG under 50 megapixels.")
 
     buf = io.BytesIO()
-    im.save(buf, format="JPEG", quality=92)
+    im.save(buf, format="PNG")
     photo_id = uuid4()
-    key = f"{uid}/products/{pid}/photos/{photo_id}.jpg"
+    key = f"{uid}/products/{pid}/photos/{photo_id}.png"
     storage.put_bytes(key, buf.getvalue())
 
     with db() as c:
@@ -165,7 +166,7 @@ def list_photos(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         _require_product(c, pid, uid)
         rows = c.execute(
-            """SELECT id, filename, angle, azimuth_deg, elevation_deg
+            """SELECT id, filename, angle, azimuth_deg, elevation_deg, mask_key, mask_approved
                FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at""",
             (pid,),
         ).fetchall()
@@ -176,9 +177,23 @@ def list_photos(pid: UUID, uid: UUID = Depends(current_user)):
             "angle": r[2],
             "azimuth_deg": r[3],
             "elevation_deg": r[4],
+            "mask_revision": r[5],
+            "mask_approved": r[6],
         }
         for r in rows
     ]
+
+
+@router.delete("/products/{pid}/photos/{photo_id}")
+def delete_photo(pid: UUID, photo_id: UUID, uid: UUID = Depends(current_user)):
+    with db() as c:
+        _require_product(c, pid, uid)
+        row = c.execute("DELETE FROM voxora_v2.product_photos WHERE id=%s AND product_id=%s RETURNING id", (photo_id, pid)).fetchone()
+        if not row:
+            raise HTTPException(404, "Photo not found.")
+        c.execute("UPDATE voxora_v2.products SET confirmed=false, status='photos_uploaded' WHERE id=%s", (pid,))
+    # Keep source files: an already-running job may be reading its snapshot.
+    return {"deleted": True}
 
 
 @router.put("/products/{pid}/photos/{photo_id}/angle")
@@ -210,6 +225,63 @@ def get_photo_file(pid: UUID, photo_id: UUID, uid: UUID = Depends(current_user))
     return FileResponse(storage.get_path(row[0]))
 
 
+class MaskPointIn(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    label: Literal[0, 1]
+
+
+class MaskIn(BaseModel):
+    points: list[MaskPointIn] = Field(min_length=1, max_length=64)
+
+
+class MaskApproval(BaseModel):
+    revision: str = Field(min_length=1, max_length=300)
+
+
+def _photo_row(c, pid, photo_id, uid):
+    _require_product(c, pid, uid)
+    row = c.execute("SELECT storage_key, mask_key, mask_approved FROM voxora_v2.product_photos WHERE id=%s AND product_id=%s", (photo_id, pid)).fetchone()
+    if not row:
+        raise HTTPException(404, "Photo not found.")
+    return row
+
+
+@router.post("/products/{pid}/photos/{photo_id}/mask")
+def generate_photo_mask(pid: UUID, photo_id: UUID, body: MaskIn, uid: UUID = Depends(current_user)):
+    from gateway.core.remote_engines import run_segment
+    with db() as c:
+        row = _photo_row(c, pid, photo_id, uid)
+    key = f"{uid}/products/{pid}/masks/{photo_id}-{uuid4()}.png"
+    try:
+        info = run_segment(storage.get_path(row[0]), [p.model_dump() for p in body.points], storage.key_path(key))
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    with db() as c:
+        _photo_row(c, pid, photo_id, uid)
+        c.execute("UPDATE voxora_v2.product_photos SET mask_key=%s, mask_approved=false WHERE id=%s", (key, photo_id))
+    return {"revision": key, "info": info}
+
+
+@router.get("/products/{pid}/photos/{photo_id}/mask")
+def get_photo_mask(pid: UUID, photo_id: UUID, uid: UUID = Depends(current_user)):
+    with db() as c:
+        row = _photo_row(c, pid, photo_id, uid)
+    if not row[1]:
+        raise HTTPException(404, "Generate a mask first.")
+    return FileResponse(storage.get_path(row[1]), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.put("/products/{pid}/photos/{photo_id}/mask")
+def approve_photo_mask(pid: UUID, photo_id: UUID, body: MaskApproval, uid: UUID = Depends(current_user)):
+    with db() as c:
+        _photo_row(c, pid, photo_id, uid)
+        updated = c.execute("UPDATE voxora_v2.product_photos SET mask_approved=true WHERE id=%s AND mask_key=%s RETURNING id", (photo_id, body.revision)).fetchone()
+        if not updated:
+            raise HTTPException(409, "The mask changed. Review the latest version before approving.")
+    return {"approved": True}
+
+
 # --- Level 2 Guided Live Camera Capture Sessions ---
 
 
@@ -234,7 +306,7 @@ def get_capture_session(token: str):
             """SELECT cs.product_id, p.name, cs.status, cs.captured_count
                FROM voxora_v2.capture_sessions cs
                JOIN voxora_v2.products p ON p.id=cs.product_id
-               WHERE cs.token=%s AND cs.expires_at>now()""",
+               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active'""",
             (token,),
         ).fetchone()
     if not row:
@@ -333,11 +405,11 @@ def analyze_capture_coverage(token: str):
 def complete_capture_session(token: str):
     with db() as c:
         row = c.execute(
-            "UPDATE voxora_v2.capture_sessions SET status='completed' WHERE token=%s RETURNING product_id, captured_count",
+            "UPDATE voxora_v2.capture_sessions SET status='completed' WHERE token=%s AND expires_at>now() AND captured_count>=12 RETURNING product_id, captured_count",
             (token,),
         ).fetchone()
     if not row:
-        raise HTTPException(404, "Capture session not found.")
+        raise HTTPException(404, "Capture session expired or fewer than 12 photos saved.")
     return {"ok": True, "product_id": str(row[0]), "captured_count": row[1]}
 
 
@@ -384,12 +456,14 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         prod = _require_product(c, pid, uid)
         rows = c.execute(
-            """SELECT angle, azimuth_deg, elevation_deg, storage_key
+            """SELECT angle, azimuth_deg, elevation_deg, storage_key, mask_key, mask_approved
                FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at""",
             (pid,),
         ).fetchall()
-    if not rows:
-        raise HTTPException(409, "Upload or capture product photos first.")
+    if not 12 <= len(rows) <= 80:
+        raise HTTPException(409, "Use 12–80 overlapping photos for a jewelry scan.")
+    if any(not r[4] or not r[5] for r in rows):
+        raise HTTPException(409, "Review and approve the jewelry mask on every photo before building.")
 
     views = [
         {
@@ -397,17 +471,22 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
             "azimuth_deg": r[1],
             "elevation_deg": r[2],
             "path": str(storage.get_path(r[3])),
+            "mask_path": str(storage.get_path(r[4])),
         }
         for r in rows
     ]
-    model_key = f"{uid}/products/{pid}/model.glb"
-
     def _run(_job_id: UUID, _payload: dict) -> dict:
+        model_key = f"{uid}/products/{pid}/models/{_job_id}.glb"
         out_path = storage.get_path(model_key)
         info = run_build_3d(views, out_path, product_name=prod[1], product_description=prod[2])
         from psycopg.types.json import Jsonb
 
         with db() as conn:
+            current = conn.execute(
+                "SELECT angle, azimuth_deg, elevation_deg, storage_key, mask_key, mask_approved FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at", (pid,)
+            ).fetchall()
+            if current != rows:
+                raise ValueError("Photos or masks changed during reconstruction. Build again using the reviewed scan.")
             conn.execute(
                 """INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
                    VALUES (%s, %s, %s, %s)
@@ -416,7 +495,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
                        details=excluded.details, created_at=now()""",
                 (pid, info["quality"], model_key, Jsonb(info)),
             )
-            conn.execute("UPDATE voxora_v2.products SET status='model_ready' WHERE id=%s", (pid,))
+            conn.execute("UPDATE voxora_v2.products SET status='model_ready', confirmed=false WHERE id=%s", (pid,))
         return info
 
     job_id = jobs.enqueue("model_3d", pid, uid, {"view_count": len(views)}, _run)
@@ -471,7 +550,10 @@ def get_product_model(pid: UUID, uid: UUID = Depends(current_user)):
 @router.post("/products/{pid}/confirm")
 def confirm_product(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
-        _require_product(c, pid, uid)
+        product = _require_product(c, pid, uid)
+        model = c.execute("SELECT storage_key FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone()
+        if product[3] not in ("model_ready", "confirmed") or not model or not storage.exists(model[0]):
+            raise HTTPException(409, "Build and review a model before confirming the product.")
         c.execute(
             "UPDATE voxora_v2.products SET confirmed=true, status='confirmed' WHERE id=%s",
             (pid,),

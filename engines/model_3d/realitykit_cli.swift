@@ -1,9 +1,33 @@
 import Foundation
 import ModelIO
+import CoreVideo
+import ImageIO
+import CoreGraphics
 import RealityKit
 
 @main
 struct RealityKitCLI {
+    static func buffer(_ url: URL, mask: Bool) throws -> CVPixelBuffer {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw NSError(domain: "Voxora", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot read image or mask: \(url.lastPathComponent)"])
+        }
+        var output: CVPixelBuffer?
+        let format = mask ? kCVPixelFormatType_OneComponent8 : kCVPixelFormatType_32BGRA
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, image.width, image.height, format, nil, &output)
+        guard status == kCVReturnSuccess, let output else { throw NSError(domain: "Voxora", code: 2) }
+        CVPixelBufferLockBaseAddress(output, [])
+        defer { CVPixelBufferUnlockBaseAddress(output, []) }
+        let space = mask ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
+        let info = mask ? CGImageAlphaInfo.none.rawValue : CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let context = CGContext(data: CVPixelBufferGetBaseAddress(output), width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(output),
+                                      space: space, bitmapInfo: info) else { throw NSError(domain: "Voxora", code: 3) }
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return output
+    }
+
     static func runPass(
         inputURL: URL,
         usdzURL: URL,
@@ -19,7 +43,25 @@ struct RealityKitCLI {
             config.sampleOrdering = sequential ? .sequential : .unordered
             config.isObjectMaskingEnabled = masking
 
-            let session = try PhotogrammetrySession(input: inputURL, configuration: config)
+            let files = try FileManager.default.contentsOfDirectory(at: inputURL, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "png" && !$0.lastPathComponent.hasSuffix("_mask.png") }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            var samples: [PhotogrammetrySample] = []
+            for (index, url) in files.enumerated() {
+                let image = try buffer(url, mask: false)
+                // Python stages img_000.png and img_000_mask.png.
+                let actualMaskURL = url.deletingLastPathComponent().appendingPathComponent(url.deletingPathExtension().lastPathComponent + "_mask.png")
+                let objectMask = try buffer(actualMaskURL, mask: true)
+                guard CVPixelBufferGetWidth(image) == CVPixelBufferGetWidth(objectMask),
+                      CVPixelBufferGetHeight(image) == CVPixelBufferGetHeight(objectMask) else {
+                    throw NSError(domain: "Voxora", code: 4, userInfo: [NSLocalizedDescriptionKey: "Mask dimensions differ from photograph."])
+                }
+                var sample = PhotogrammetrySample(id: index, image: image)
+                sample.objectMask = objectMask
+                samples.append(sample)
+            }
+            guard samples.count >= 12 else { throw NSError(domain: "Voxora", code: 5, userInfo: [NSLocalizedDescriptionKey: "At least 12 masked images required."]) }
+            let session = try PhotogrammetrySession(input: samples, configuration: config)
             try session.process(requests: [.modelFile(url: usdzURL, detail: detail)])
 
             var skipped = 0
@@ -77,11 +119,8 @@ struct RealityKitCLI {
         let p1 = await runPass(inputURL: inputURL, usdzURL: usdzURL, outputOBJ: outputOBJ, detail: detail, masking: true, sequential: false)
         if p1.ok { exit(0) }
 
-        // Pass 2: Disable object masking (helps when small/shiny items or plain backgrounds fail Error 6)
-        let p2 = await runPass(inputURL: inputURL, usdzURL: usdzURL, outputOBJ: outputOBJ, detail: .reduced, masking: false, sequential: false)
-        if p2.ok { exit(0) }
-
-        fputs("\(p2.error)\n", stderr)
+        // Never disable supplied jewelry masks or silently reduce detail.
+        fputs("\(p1.error)\n", stderr)
         exit(1)
     }
 }
