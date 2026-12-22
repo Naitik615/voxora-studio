@@ -32,7 +32,8 @@ class ViewPayload(BaseModel):
     azimuth_deg: float | None = None
     elevation_deg: float | None = None
     data_base64: str
-    mask_base64: str
+    mask_base64: str | None = None
+    auto_mask: bool = False
 
 
 class Build3DIn(BaseModel):
@@ -88,17 +89,19 @@ def api_build_3d(body: Build3DIn):
         for i, v in enumerate(body.views):
             p = root / f"view-{i:02d}.jpg"
             p.write_bytes(base64.b64decode(v.data_base64, validate=True))
-            mask = root / f"mask-{i:02d}.png"
-            mask.write_bytes(base64.b64decode(v.mask_base64, validate=True))
-            views.append(
-                {
-                    "angle": v.angle,
-                    "azimuth_deg": v.azimuth_deg,
-                    "elevation_deg": v.elevation_deg,
-                    "path": str(p),
-                    "mask_path": str(mask),
-                }
-            )
+            item: dict[str, Any] = {
+                "angle": v.angle,
+                "azimuth_deg": v.azimuth_deg,
+                "elevation_deg": v.elevation_deg,
+                "path": str(p),
+            }
+            if v.mask_base64:
+                mask = root / f"mask-{i:02d}.png"
+                mask.write_bytes(base64.b64decode(v.mask_base64, validate=True))
+                item["mask_path"] = str(mask)
+            else:
+                item["auto_mask"] = True
+            views.append(item)
         out = root / "model.glb"
         try:
             info = build_glb_from_views(

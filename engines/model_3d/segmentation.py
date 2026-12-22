@@ -49,3 +49,50 @@ def segment_photo(path: Path, points: list[dict], target: Path) -> dict:
     target.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(mask.astype(np.uint8) * 255).save(target, format="PNG")
     return {"model": "sam2.1", "score": float(scores[0]), "review_required": True}
+
+
+def auto_segment_photo(path: Path, target: Path) -> dict:
+    """Automatically segment a centered product using SAM 2.1 (center keep + border exclude points)."""
+    rgb = read_photo(path)
+    keep = [(0.5, 0.5), (0.45, 0.5), (0.55, 0.5), (0.5, 0.45), (0.5, 0.55)]
+    exclude = [
+        (0.04, 0.04), (0.5, 0.04), (0.96, 0.04),
+        (0.04, 0.5), (0.96, 0.5),
+        (0.04, 0.96), (0.5, 0.96), (0.96, 0.96),
+    ]
+    pts = keep + exclude
+    coords = np.array([[x * (rgb.width - 1), y * (rgb.height - 1)] for x, y in pts], dtype=np.float32)
+    labels = np.array([1] * len(keep) + [0] * len(exclude), dtype=np.int32)
+
+    with _lock:
+        predictor = _predictor()
+        import torch
+        with torch.inference_mode():
+            predictor.set_image(np.array(rgb, copy=True))
+            masks, scores, _ = predictor.predict(point_coords=coords, point_labels=labels, multimask_output=True)
+
+    best_mask = None
+    best_score = -1.0
+    total_px = float(rgb.width * rgb.height)
+    for m, sc in zip(masks, scores):
+        b = m.astype(bool)
+        ratio = float(b.sum()) / total_px
+        if 0.008 <= ratio <= 0.85 and float(sc) > best_score:
+            best_mask = b
+            best_score = float(sc)
+
+    if best_mask is None:
+        # Fallback to highest-scoring non-empty/non-full mask
+        for m, sc in sorted(zip(masks, scores), key=lambda pair: float(pair[1]), reverse=True):
+            b = m.astype(bool)
+            if b.any() and not b.all():
+                best_mask = b
+                best_score = float(sc)
+                break
+
+    if best_mask is None:
+        raise ValueError(f"Could not automatically isolate product in {path.name}.")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(best_mask.astype(np.uint8) * 255).save(target, format="PNG")
+    return {"model": "sam2.1", "score": best_score, "auto": True}

@@ -47,7 +47,8 @@ def run_build_3d(
                 "azimuth_deg": v.get("azimuth_deg"),
                 "elevation_deg": v.get("elevation_deg"),
                 "data_base64": base64.b64encode(Path(v["path"]).read_bytes()).decode("ascii"),
-                "mask_base64": base64.b64encode(Path(v["mask_path"]).read_bytes()).decode("ascii"),
+                "mask_base64": base64.b64encode(Path(v["mask_path"]).read_bytes()).decode("ascii") if v.get("mask_path") else None,
+                "auto_mask": bool(v.get("auto_mask", False)) or not v.get("mask_path"),
             }
             for v in views
         ],

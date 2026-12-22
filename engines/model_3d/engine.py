@@ -50,7 +50,18 @@ def build_glb_from_views(views: list[dict[str, Any]], output: Path,
             raise ValueError("REALITYKIT_DETAIL must be reduced, medium, or full.")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            report = prepare_views(views, root / "photos")
+            staged_views: list[dict[str, Any]] = []
+            auto_dir = root / "auto_masks"
+            for idx, v in enumerate(views):
+                item = dict(v)
+                if not item.get("mask_path") and item.get("auto_mask"):
+                    from .segmentation import auto_segment_photo
+
+                    mpath = auto_dir / f"mask_{idx:03d}.png"
+                    auto_segment_photo(Path(item["path"]), mpath)
+                    item["mask_path"] = str(mpath)
+                staged_views.append(item)
+            report = prepare_views(staged_views, root / "photos")
             cli = _ensure_cli()
             obj = root / "model.obj"
             try:

@@ -461,9 +461,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
             (pid,),
         ).fetchall()
     if not 12 <= len(rows) <= 80:
-        raise HTTPException(409, "Use 12–80 overlapping photos for a jewelry scan.")
-    if any(not r[4] or not r[5] for r in rows):
-        raise HTTPException(409, "Review and approve the jewelry mask on every photo before building.")
+        raise HTTPException(409, "Use 12–80 overlapping photos for a product scan.")
 
     views = [
         {
@@ -471,7 +469,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
             "azimuth_deg": r[1],
             "elevation_deg": r[2],
             "path": str(storage.get_path(r[3])),
-            "mask_path": str(storage.get_path(r[4])),
+            **({"mask_path": str(storage.get_path(r[4]))} if (r[4] and r[5]) else {"auto_mask": True}),
         }
         for r in rows
     ]

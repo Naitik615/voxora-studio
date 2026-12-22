@@ -260,8 +260,8 @@ function ProductCard({
         <button className="secondary" disabled={busy || photos.length === 0} onClick={analyze}>
           Analyze with AI
         </button>
-        <button className="primary" disabled={busy || photos.length < 12 || photos.length > 80 || photos.some(p => !p.mask_approved) || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
-          {['queued', 'running'].includes(modelJob.state) ? 'Building 3D…' : 'Build 3D Model'}
+        <button className="primary" disabled={busy || photos.length < 12 || photos.length > 80 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
+          {['queued', 'running'].includes(modelJob.state) ? 'Auto-masking & Building 3D…' : 'Build 3D Model'}
         </button>
       </div>
       {photos.length < 12 && (
@@ -270,7 +270,7 @@ function ProductCard({
         </small>
       )}
 
-      <small className="hint">{photos.filter(p => p.mask_approved).length}/{photos.length} masks approved. Inspect the model against your photos before confirming; hidden surfaces and true dimensions are not verified.</small>
+      <small className="hint">{photos.filter(p => p.mask_approved).length}/{photos.length} manually approved — any unmasked photos are auto-segmented by SAM 2.1 during 3D build.</small>
       {modelJob.state === 'done' && Array.isArray((modelJob.result?.preflight as { warnings?: unknown[] } | undefined)?.warnings) &&
         ((modelJob.result?.preflight as { warnings: string[] }).warnings).map((warning, i) => <p className="hint" key={i}>{warning}</p>)}
       {modelJob.state === 'failed' && <p style={{ color: '#c62828' }}>{modelJob.error}</p>}
