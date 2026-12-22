@@ -2,10 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, apiUrl } from '../api';
 
 function computeSharpness(data: Uint8ClampedArray, w: number, h: number): number {
+  // Measure center region so a plain matte background doesn't drag sharpness below threshold.
+  const x0 = Math.floor(w * 0.2);
+  const x1 = Math.ceil(w * 0.8);
+  const y0 = Math.floor(h * 0.2);
+  const y1 = Math.ceil(h * 0.8);
   let lapSum = 0;
   let count = 0;
-  for (let y = 1; y < h - 1; y += 2) {
-    for (let x = 1; x < w - 1; x += 2) {
+  for (let y = Math.max(1, y0); y < Math.min(h - 1, y1); y += 2) {
+    for (let x = Math.max(1, x0); x < Math.min(w - 1, x1); x += 2) {
       const idx = (y * w + x) * 4;
       const c = data[idx];
       lapSum += Math.abs(4 * c - data[idx - 4] - data[idx + 4] - data[idx - w * 4] - data[idx + w * 4]);
@@ -169,8 +174,8 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
       pctx.drawImage(videoRef.current, 0, 0, 120, 90);
       const sharp = computeSharpness(pctx.getImageData(0, 0, 120, 90).data, 120, 90);
-      if (sharp < 7.0) {
-        setHint('Slow down slightly — keeping shots sharp…');
+      if (sharp < 2.2) {
+        setHint('Hold steady or improve lighting — frame too soft…');
         return;
       }
 
@@ -179,7 +184,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       const movedEnough =
         !prev ||
         (cur.hasGyro
-          ? angleDelta(cur.alpha, prev.alpha) >= 12 || Math.abs(cur.beta - prev.beta) >= 10
+          ? angleDelta(cur.alpha, prev.alpha) >= 12 ||
+            Math.abs(cur.beta - prev.beta) >= 10 ||
+            now - lastSnapTimeRef.current >= 2200
           : now - lastSnapTimeRef.current >= 1400);
 
       if (!movedEnough) return;
@@ -295,9 +302,21 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
               Start Dynamic Sweep
             </button>
           ) : !done ? (
-            <button className="secondary" disabled={uploaded < 12} onClick={finishScan}>
-              {uploaded < 12 ? `Keep sweeping (${uploaded}/12 min)` : `Finish Scan (${uploaded} frames)`}
-            </button>
+            <>
+              <button
+                className="primary"
+                disabled={uploaded >= MAX_SHOTS}
+                onClick={() => {
+                  lastSnapTimeRef.current = Date.now();
+                  void snapFrame('other');
+                }}
+              >
+                Snap Photo
+              </button>
+              <button className="secondary" disabled={uploaded < 12} onClick={finishScan}>
+                {uploaded < 12 ? `Keep sweeping (${uploaded}/12 min)` : `Finish Scan (${uploaded} frames)`}
+              </button>
+            </>
           ) : (
             <div style={{ textAlign: 'center', fontSize: 13, color: '#e2e8f0' }}>
               <strong>{uploaded} frames uploaded to studio</strong>
