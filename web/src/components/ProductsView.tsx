@@ -314,7 +314,6 @@ function ProductCard({
             <details><summary>Saved model parameters</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(modelDetails.specification, null, 2)}</pre></details>
             <label><input type="checkbox" checked={acceptsApproximation} onChange={e => setAcceptsApproximation(e.target.checked)} /> I compared this model with my photos and accept the stated approximations.</label>
           </div>}
-          <ModelViewer productId={product.id} refreshKey={modelVersion} />
           <div className="controls">
             <input
               value={editPrompt}

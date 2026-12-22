@@ -45,11 +45,18 @@ def _complete(system: str, messages: list[dict], max_tokens: int = 1000) -> str:
 def _parse_json(text: str) -> Any:
     raw = text.strip()
     if raw.startswith("```"):
-        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0]
+        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
     try:
         return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(502, "AI returned an incomplete JSON result. Please retry.") from exc
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start != -1 and end > start:
+            try:
+                return json.loads(raw[start : end + 1])
+            except json.JSONDecodeError:
+                pass
+        raise HTTPException(502, "AI returned an incomplete JSON result. Please retry.")
 
 
 def analyze_product_photos(name: str, description: str, photos: list[Path]) -> dict[str, str]:

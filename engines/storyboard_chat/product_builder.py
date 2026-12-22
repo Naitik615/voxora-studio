@@ -35,7 +35,7 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
     if not isinstance(patch, dict):
         return merged
 
-    if patch.get("category") in ("ring", "pendant", "hoop", "bangle", "bottle", "box"):
+    if patch.get("category") in ("ring", "earring", "pendant", "hoop", "bangle", "bottle", "box"):
         merged["category"] = patch["category"]
     for color_key in ("metal_color", "accent_color", "halo_color", "side_stone_color"):
         if isinstance(patch.get(color_key), str) and patch[color_key].startswith("#"):
@@ -63,7 +63,7 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
         p_cs = patch["center_stone"]
         if "present" in p_cs:
             cs["present"] = bool(p_cs["present"])
-        if p_cs.get("shape") in ("round", "cushion", "oval", "emerald"):
+        if p_cs.get("shape") in ("round", "cushion", "oval", "emerald", "square"):
             cs["shape"] = p_cs["shape"]
         if isinstance(p_cs.get("color"), str) and p_cs["color"].startswith("#"):
             cs["color"] = p_cs["color"][:7]
@@ -103,17 +103,17 @@ def process_builder_turn(
         }
 
     system = (
-        "You are Voxora's real-time 3D Product Builder AI. You remember the entire conversation and incrementally "
-        "build a 3D product specification as the user sends photos or replies.\n"
-        "On Photo #1: identify the product category (ring, pendant, hoop, bangle, bottle, box), base metal/body color, "
-        "and any obvious main stone/cap, then ask for 1 specific next close-up photo (e.g. 'Close-up of the top gem setting' or 'Side view of the band').\n"
-        "On follow-up photos: inspect the new detail (center stone shape/color, halo diamonds, side stones, band thickness) and merge ONLY what you clearly observe into `spec_patch`.\n"
-        "Never guess gold purity or unshown details. Keep `requested_shot` as a short 1-line camera prompt when you need another photo, or empty string \"\" when you have enough details to confirm.\n"
-        "Return ONLY valid JSON with keys:\n"
-        '{"reply": string, "spec_patch": {"category": "ring|pendant|hoop|bangle|bottle|box", "metal_color": "#hex", '
-        '"center_stone": {"present": bool, "shape": "round|cushion|oval|emerald", "color": "#hex", "size_mm": number}, '
+        "You are Voxora's friendly, practical 3D Product Builder assistant. Talk naturally like a helpful human studio designer — "
+        "be concise (1-2 short sentences), never repeat details you already stated in earlier turns, and acknowledge what you just added to the 3D preview.\n"
+        "On Photo #1: accurately identify the category (`earring` for stud/drop earrings, `hoop` for hoop earrings, `ring` for finger rings, `pendant`, `bangle`, `bottle`, or `box`), "
+        "metal/body color, and visible stones/pearls, then ask for 1 specific next photo if helpful.\n"
+        "On follow-up photos or user messages: merge ONLY newly observed or requested details into `spec_patch` (never revert `category` back to ring if it's already earring/pendant/etc.).\n"
+        "If you have enough info or 3+ photos, set `ready_to_confirm: true` and `requested_shot: \"\"`.\n"
+        "Output ONLY valid JSON (no markdown fences, no extra text):\n"
+        '{"reply": string, "spec_patch": {"category": "ring|earring|pendant|hoop|bangle|bottle|box", "metal_color": "#hex", '
+        '"center_stone": {"present": bool, "shape": "round|cushion|oval|emerald|square", "color": "#hex", "size_mm": number}, '
         '"halo_count": int, "halo_color": "#hex", "side_stone_count": int, "side_stone_color": "#hex", '
-        '"materials_summary": string}, "requested_shot": string, "progress_pct": int (0-100), "ready_to_confirm": bool}'
+        '"materials_summary": string}, "requested_shot": string, "progress_pct": int, "ready_to_confirm": bool}'
     )
 
     context_msg = (
@@ -126,19 +126,29 @@ def process_builder_turn(
     if image_bytes:
         with Image.open(io.BytesIO(image_bytes)) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
-            im.thumbnail((768, 768))
+            im.thumbnail((640, 640))
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=82)
+            im.save(buf, format="JPEG", quality=78)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
 
-    msgs = [{"role": m["role"], "content": m["content"]} for m in history[-14:] if m.get("role") in ("user", "assistant")]
+    msgs = [{"role": m["role"], "content": m["content"]} for m in history[-12:] if m.get("role") in ("user", "assistant")]
     msgs.append({"role": "user", "content": content_parts})
 
-    raw = _complete(system, msgs, 700)
-    parsed = _parse_json(raw)
-    if not isinstance(parsed, dict):
-        parsed = {}
+    parsed: dict[str, Any] = {}
+    try:
+        raw = _complete(system, msgs, 650)
+        res = _parse_json(raw)
+        if isinstance(res, dict):
+            parsed = res
+    except Exception:
+        parsed = {
+            "reply": "Got that photo! I've saved it to your product. Want to send one more angle or tell me any tweaks you'd like?",
+            "spec_patch": {},
+            "requested_shot": "",
+            "progress_pct": min(100, 40 + len(history) * 15),
+            "ready_to_confirm": len(history) >= 3,
+        }
 
     new_spec = _merge_spec(spec, parsed.get("spec_patch") or {})
     pct = max(0, min(100, int(float(parsed.get("progress_pct", 40 if image_bytes else 20)))))

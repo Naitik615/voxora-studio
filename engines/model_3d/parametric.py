@@ -9,8 +9,8 @@ import numpy as np
 import trimesh
 from trimesh.visual.material import PBRMaterial
 
-CATEGORY_CHOICES = ("ring", "pendant", "hoop", "bangle", "bottle", "box")
-STONE_SHAPES = ("round", "cushion", "oval", "emerald")
+CATEGORY_CHOICES = ("ring", "earring", "pendant", "hoop", "bangle", "bottle", "box")
+STONE_SHAPES = ("round", "cushion", "oval", "emerald", "square")
 
 
 def _hex_to_rgba(hex_color: str, alpha: int = 255) -> list[int]:
@@ -201,6 +201,48 @@ def build_parametric_glb(spec: dict[str, Any], output: Path) -> dict[str, Any]:
         meshes = _build_pendant(spec, mat)
     elif cat in ("hoop", "bangle"):
         meshes = _build_hoop(spec, mat)
+    elif cat == "earring":
+        # Build a pair of matching earrings (front stud/drop plate + center stone + halo + ear post)
+        meshes = []
+        rx = float(spec.get("width_mm", 14.0)) / 2000.0
+        ry = float(spec.get("height_mm", 16.0)) / 2000.0
+        thick = float(spec.get("thickness_mm", 2.0)) / 1000.0
+        c_stone = spec.get("center_stone") or {}
+        halo_count = int(spec.get("halo_count", 0) or 0)
+        halo_mat = _stone_material(spec.get("halo_color", "#f8fafc"))
+
+        for side_x in (-rx * 1.45, rx * 1.45):
+            plate = trimesh.creation.cylinder(radius=1.0, height=thick, sections=48)
+            plate.apply_scale([rx, ry, 1.0])
+            plate.apply_translation([side_x, 0.0, 0.0])
+            plate.visual.material = mat
+            meshes.append(plate)
+
+            # Ear post / hook behind the earring
+            post = trimesh.creation.cylinder(radius=thick * 0.22, height=thick * 4.5, sections=16)
+            post.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+            post.apply_translation([side_x, ry * 0.35, -thick * 2.5])
+            post.visual.material = mat
+            meshes.append(post)
+
+            if c_stone.get("present"):
+                sr = max(0.0014, min(rx * 0.65, float(c_stone.get("size_mm", 5.5)) / 2000.0))
+                gem_shape = str(c_stone.get("shape", "square"))
+                if gem_shape == "square":
+                    gem = trimesh.creation.box(extents=[sr * 1.7, sr * 1.7, thick * 0.85])
+                    gem.visual.material = _stone_material(c_stone.get("color", "#e11d48"))
+                else:
+                    gem = _make_gem(gem_shape, sr, thick * 0.85, _stone_material(c_stone.get("color", "#e11d48")))
+                gem.apply_translation([side_x, 0.0, thick * 0.6])
+                meshes.append(gem)
+
+            if halo_count > 0:
+                for i in range(min(24, halo_count)):
+                    ang = (2 * math.pi * i) / min(24, halo_count)
+                    sg = trimesh.creation.icosphere(subdivisions=1, radius=max(0.0007, rx * 0.11))
+                    sg.apply_translation([side_x + math.cos(ang) * rx * 0.74, math.sin(ang) * ry * 0.74, thick * 0.55])
+                    sg.visual.material = halo_mat
+                    meshes.append(sg)
     else:
         meshes = _build_bottle_or_box(spec, cat, mat)
 
