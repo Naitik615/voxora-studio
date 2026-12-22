@@ -155,3 +155,20 @@ def run_segment(photo: Path, points: list[dict], target: Path) -> dict:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(base64.b64decode(result["mask_base64"], validate=True))
     return result["info"]
+
+
+def run_procedural(specification: dict, target: Path) -> dict:
+    base = _execution_url()
+    if not base:
+        from gateway.core.procedural_spec import ProceduralSpec
+        from engines.model_3d.procedural import generate_procedural
+        return generate_procedural(ProceduralSpec.model_validate(specification), target)
+    with httpx.Client(timeout=120) as client:
+        response = client.post(f'{base}/model_3d/procedural', headers=_headers(), json=specification)
+        response.raise_for_status()
+        result = response.json()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_suffix('.tmp.glb')
+    staged.write_bytes(base64.b64decode(result['glb_base64'], validate=True))
+    staged.replace(target)
+    return result['info']

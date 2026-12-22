@@ -191,3 +191,15 @@ def api_video_gen(body: VideoGenIn):
             "final_base64": base64.b64encode(clean_out.read_bytes()).decode("ascii"),
             "preview_base64": base64.b64encode(preview_out.read_bytes()).decode("ascii"),
         }
+
+
+from gateway.core.procedural_spec import ProceduralSpec
+
+
+@app.post('/model_3d/procedural', dependencies=[Depends(require_token)])
+def api_procedural(body: ProceduralSpec):
+    from engines.model_3d.procedural import generate_procedural
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / 'model.glb'
+        info = generate_procedural(body, target)
+        return {'info': info, 'glb_base64': base64.b64encode(target.read_bytes()).decode('ascii')}

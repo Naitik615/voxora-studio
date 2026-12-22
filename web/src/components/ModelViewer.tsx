@@ -150,7 +150,7 @@ export function ModelViewer({
     <div>
       <div className="model-view" ref={mount} aria-label="3D Product Model Viewer" />
       {status === 'loading' && <small className="hint">Loading 3D preview…</small>}
-      {status === 'ready' && <small className="hint">Drag to rotate · Scroll to zoom · UV-textured 3D preview</small>}
+      {status === 'ready' && <small className="hint">Drag to rotate · Scroll to zoom · 3D preview</small>}
       {status === 'error' && <small className="hint">Could not load 3D model yet.</small>}
     </div>
   );

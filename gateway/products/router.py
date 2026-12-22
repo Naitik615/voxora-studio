@@ -521,6 +521,8 @@ def edit_product_model(pid: UUID, body: ModelEditIn, uid: UUID = Depends(current
         ).fetchone()
     if not row:
         raise HTTPException(404, "Build the 3D model first.")
+    if (row[1] or {}).get("method") == "procedural":
+        raise HTTPException(409, "Edit the template parameters and regenerate to preserve dimension provenance.")
     glb_path = storage.get_path(row[0])
     result = run_edit_3d(glb_path, body.instruction)
     with db() as c:
@@ -547,15 +549,76 @@ def get_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     return FileResponse(storage.get_path(row[0]), media_type="model/gltf-binary")
 
 
+class ModelApproval(BaseModel):
+    accepts_approximation: bool = False
+
+
 @router.post("/products/{pid}/confirm")
-def confirm_product(pid: UUID, uid: UUID = Depends(current_user)):
+def confirm_product(pid: UUID, uid: UUID = Depends(current_user), body: ModelApproval | None = None):
     with db() as c:
         product = _require_product(c, pid, uid)
-        model = c.execute("SELECT storage_key FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone()
+        model = c.execute("SELECT storage_key, details FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone()
         if product[3] not in ("model_ready", "confirmed") or not model or not storage.exists(model[0]):
             raise HTTPException(409, "Build and review a model before confirming the product.")
+        if (model[1] or {}).get('method') == 'procedural' and not (body and body.accepts_approximation):
+            raise HTTPException(409, 'Review the estimated dimensions and accept this procedural approximation before confirming.')
         c.execute(
             "UPDATE voxora_v2.products SET confirmed=true, status='confirmed' WHERE id=%s",
             (pid,),
         )
     return {"confirmed": True}
+
+
+from gateway.core.procedural_spec import ProceduralSpec
+
+
+@router.get('/products/{pid}/model/details')
+def model_details(pid: UUID, uid: UUID = Depends(current_user)):
+    with db() as c:
+        _require_product(c, pid, uid)
+        row = c.execute('SELECT details FROM voxora_v2.product_models WHERE product_id=%s', (pid,)).fetchone()
+    return row[0] if row else {}
+
+
+@router.post('/products/{pid}/model/procedural')
+def build_procedural(pid: UUID, body: ProceduralSpec, uid: UUID = Depends(current_user)):
+    from gateway.core.remote_engines import run_procedural
+    from psycopg.types.json import Jsonb
+    with db() as c:
+        _require_product(c, pid, uid)
+        refs = c.execute('SELECT id FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY id', (pid,)).fetchall()
+    if not refs:
+        raise HTTPException(409, 'Upload reference photos before defining a template.')
+    specification = body.model_dump()
+
+    def run(job_id, _payload):
+        key = f'{uid}/products/{pid}/models/{job_id}.glb'
+        info = run_procedural(specification, storage.get_path(key))
+        info['reference_photo_ids'] = [str(row[0]) for row in refs]
+        with db() as c:
+            _require_product(c, pid, uid)
+            current = c.execute('SELECT id FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY id', (pid,)).fetchall()
+            if current != refs:
+                raise ValueError('Reference photos changed. Review your template and generate again.')
+            c.execute('''INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
+                VALUES (%s, 'assisted_template', %s, %s) ON CONFLICT (product_id) DO UPDATE
+                SET quality=excluded.quality, storage_key=excluded.storage_key, details=excluded.details, created_at=now()''', (pid, key, Jsonb(info)))
+            c.execute("UPDATE voxora_v2.products SET status='model_ready', confirmed=false WHERE id=%s", (pid,))
+        return info
+
+    job_id = jobs.enqueue('model_3d', pid, uid, {'method': 'procedural', 'specification': specification}, run)
+    return {'job_id': str(job_id), 'state': 'queued'}
+
+
+@router.post('/products/{pid}/model/procedural/propose')
+def propose_procedural(pid: UUID, uid: UUID = Depends(current_user)):
+    from gateway.products.procedural_advisor import propose_template
+    with db() as c:
+        product = _require_product(c, pid, uid)
+        photos = c.execute('SELECT storage_key FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at', (pid,)).fetchall()
+    if not photos:
+        raise HTTPException(409, 'Upload reference photos first.')
+    try:
+        return propose_template(product[1], product[2], [storage.get_path(row[0]) for row in photos])
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc

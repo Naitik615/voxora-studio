@@ -11,7 +11,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed');
+    const detail = typeof data.detail === 'string' ? data.detail : Array.isArray(data.detail) ? data.detail.map((item: { msg?: string }) => item.msg || 'Invalid input').join('; ') : 'Request failed';
+    throw new Error(detail);
   }
   return data as T;
 }

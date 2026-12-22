@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { api, apiUrl, jsonReq } from '../api';
 import type { JobStatus, Photo, Product, ProductProfile } from '../types';
+import { ProceduralModelForm, type ProceduralParameters } from './ProceduralModelForm';
 import { ModelViewer } from './ModelViewer';
 import { JewelryMaskEditor } from './JewelryMaskEditor';
 
@@ -26,12 +27,15 @@ function ProductCard({
   const [modelVersion, setModelVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [modelDetails, setModelDetails] = useState<{ method?: string; estimated_dimensions?: string[]; limitations?: string[]; specification?: ProceduralParameters }>({});
+  const [acceptsApproximation, setAcceptsApproximation] = useState(false);
 
   async function loadDetails() {
     const p = await api<Photo[]>(`/products/${product.id}/photos`).catch(() => []);
     setPhotos(p);
     const prof = await api<ProductProfile>(`/products/${product.id}/profile`).catch(() => null);
     setProfile(prof);
+    setModelDetails(await api<typeof modelDetails>(`/products/${product.id}/model/details`).catch(() => ({})));
   }
 
   useEffect(() => {
@@ -46,6 +50,8 @@ function ProductCard({
         setModelJob(st);
         if (st.state === 'done') {
           setModelVersion((v) => v + 1);
+          setAcceptsApproximation(false);
+          await loadDetails();
           await onRefresh();
         }
       }
@@ -156,7 +162,7 @@ function ProductCard({
   }
 
   async function confirmProduct() {
-    await api(`/products/${product.id}/confirm`, { method: 'POST' });
+    await api(`/products/${product.id}/confirm`, jsonReq({ accepts_approximation: acceptsApproximation }));
     await onRefresh();
     setMsg('Product confirmed and saved!');
   }
@@ -246,6 +252,7 @@ function ProductCard({
         </div>
       )}
 
+      <ProceduralModelForm saved={modelDetails.method === 'procedural' ? modelDetails.specification : undefined} productId={product.id} disabled={photos.length === 0 || busy || ['queued', 'running'].includes(modelJob.state)} onBuilt={setModelJob} />
       {maskPhotoId && photos.find(p => p.id === maskPhotoId) && <JewelryMaskEditor
         key={maskPhotoId} productId={product.id} photo={photos.find(p => p.id === maskPhotoId)!}
         onSaved={loadDetails} onClose={() => setMaskPhotoId(null)} />}
@@ -254,7 +261,7 @@ function ProductCard({
           Analyze with AI
         </button>
         <button className="primary" disabled={busy || photos.length < 12 || photos.length > 80 || photos.some(p => !p.mask_approved) || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
-          {['queued', 'running'].includes(modelJob.state) ? 'Building 3D (RealityKit)…' : 'Build 3D Model'}
+          {['queued', 'running'].includes(modelJob.state) ? 'Building 3D…' : 'Build 3D Model'}
         </button>
       </div>
       {photos.length < 12 && (
@@ -281,6 +288,13 @@ function ProductCard({
 
       {(modelJob.state === 'done' || product.status === 'model_ready' || product.confirmed) && (
         <div>
+          {modelDetails.method === 'procedural' && <div className="profile">
+            <strong>Assisted procedural model — not a scan</strong>
+            <p>Estimated dimensions: {modelDetails.estimated_dimensions?.join(', ') || 'None; dimensions are user-reported measurements.'}</p>
+            {modelDetails.limitations?.map(text => <p key={text}>{text}</p>)}
+            <details><summary>Saved model parameters</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(modelDetails.specification, null, 2)}</pre></details>
+            <label><input type="checkbox" checked={acceptsApproximation} onChange={e => setAcceptsApproximation(e.target.checked)} /> I compared this model with my photos and accept the stated approximations.</label>
+          </div>}
           <ModelViewer productId={product.id} refreshKey={modelVersion} />
           <div className="controls">
             <input
@@ -289,11 +303,11 @@ function ProductCard({
               placeholder="Ask AI for small 3D fix (e.g. make it slimmer or taller)..."
               style={{ flex: 1, marginTop: 0 }}
             />
-            <button className="secondary" disabled={busy || !editPrompt.trim()} onClick={applyAiEdit}>
+            <button className="secondary" disabled={busy || !editPrompt.trim() || modelDetails.method === 'procedural'} onClick={applyAiEdit}>
               AI Fix
             </button>
             {!product.confirmed && (
-              <button className="primary" onClick={confirmProduct}>
+              <button className="primary" disabled={modelDetails.method === 'procedural' && !acceptsApproximation} onClick={() => confirmProduct().catch(error => setMsg(error.message))}>
                 Confirm & Save
               </button>
             )}
