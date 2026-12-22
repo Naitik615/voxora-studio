@@ -185,11 +185,113 @@ def _build_bottle_or_box(spec: dict[str, Any], category: str, mat: PBRMaterial) 
     return [box]
 
 
+def _apply_rot(mesh: trimesh.Trimesh, rot_deg: Any) -> None:
+    if not isinstance(rot_deg, (list, tuple)) or len(rot_deg) != 3:
+        return
+    for axis_idx, axis in enumerate(([1, 0, 0], [0, 1, 0], [0, 0, 1])):
+        ang = math.radians(float(rot_deg[axis_idx] or 0.0))
+        if abs(ang) > 1e-4:
+            mesh.apply_transform(trimesh.transformations.rotation_matrix(ang, axis))
+
+
+def _build_from_parts(parts: list[dict[str, Any]]) -> list[trimesh.Trimesh]:
+    """Build a 3D model from AI-composed geometric primitives (sphere, cylinder, torus, box, rhombus, cone, ring_of_spheres)."""
+    meshes: list[trimesh.Trimesh] = []
+    for p in parts[:64]:
+        if not isinstance(p, dict):
+            continue
+        kind = str(p.get("type", "sphere")).lower().strip()
+        color = str(p.get("color", "#d4af37"))
+        metallic = max(0.0, min(1.0, float(p.get("metallic", 0.5))))
+        roughness = max(0.05, min(1.0, float(p.get("roughness", 0.25))))
+        mat = _metal_material(color, metallic=metallic, roughness=roughness)
+        pos = p.get("pos") if isinstance(p.get("pos"), (list, tuple)) and len(p.get("pos")) == 3 else [0, 0, 0]
+        px, py, pz = [max(-0.15, min(0.15, float(v or 0.0) / 1000.0)) for v in pos]
+
+        if kind == "sphere":
+            r = max(0.0004, min(0.08, float(p.get("radius_mm", 3.0)) / 1000.0))
+            m = trimesh.creation.icosphere(subdivisions=2, radius=r)
+            sc = p.get("scale")
+            if isinstance(sc, (list, tuple)) and len(sc) == 3:
+                m.apply_scale([max(0.2, min(4.0, float(v or 1.0))) for v in sc])
+            _apply_rot(m, p.get("rot_deg"))
+            m.apply_translation([px, py, pz])
+            m.visual.material = mat
+            meshes.append(m)
+        elif kind == "cylinder":
+            r = max(0.0003, min(0.08, float(p.get("radius_mm", 4.0)) / 1000.0))
+            h = max(0.0004, min(0.18, float(p.get("height_mm", 2.0)) / 1000.0))
+            m = trimesh.creation.cylinder(radius=r, height=h, sections=32)
+            _apply_rot(m, p.get("rot_deg"))
+            m.apply_translation([px, py, pz])
+            m.visual.material = mat
+            meshes.append(m)
+        elif kind == "torus":
+            maj = max(0.001, min(0.08, float(p.get("major_radius_mm", 9.0)) / 1000.0))
+            minr = max(0.0003, min(0.02, float(p.get("minor_radius_mm", 1.2)) / 1000.0))
+            m = trimesh.creation.torus(major_radius=maj, minor_radius=minr, major_sections=48, minor_sections=18)
+            _apply_rot(m, p.get("rot_deg"))
+            m.apply_translation([px, py, pz])
+            m.visual.material = mat
+            meshes.append(m)
+        elif kind in ("box", "rhombus"):
+            sz = p.get("size_mm") if isinstance(p.get("size_mm"), (list, tuple)) and len(p.get("size_mm")) == 3 else [6.0, 6.0, 2.5]
+            ext = [max(0.0005, min(0.18, float(v or 4.0) / 1000.0)) for v in sz]
+            m = trimesh.creation.box(extents=ext)
+            if kind == "rhombus":
+                m.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 4, [0, 0, 1]))
+            _apply_rot(m, p.get("rot_deg"))
+            m.apply_translation([px, py, pz])
+            m.visual.material = mat
+            meshes.append(m)
+        elif kind == "cone":
+            r = max(0.0004, min(0.06, float(p.get("radius_mm", 5.0)) / 1000.0))
+            h = max(0.0005, min(0.12, float(p.get("height_mm", 8.0)) / 1000.0))
+            m = trimesh.creation.cone(radius=r, height=h, sections=32)
+            _apply_rot(m, p.get("rot_deg"))
+            m.apply_translation([px, py, pz])
+            m.visual.material = mat
+            meshes.append(m)
+        elif kind == "ring_of_spheres":
+            cnt = max(3, min(32, int(p.get("count", 8))))
+            orb = max(0.001, min(0.06, float(p.get("orbit_radius_mm", 5.5)) / 1000.0))
+            sr = max(0.0004, min(0.015, float(p.get("sphere_radius_mm", 1.3)) / 1000.0))
+            plane = str(p.get("plane", "xy")).lower()
+            for i in range(cnt):
+                ang = (2 * math.pi * i) / cnt
+                dx = math.cos(ang) * orb
+                dy = math.sin(ang) * orb
+                offset = [px + dx, py + dy, pz] if plane == "xy" else [px + dx, py, pz + dy] if plane == "xz" else [px, py + dx, pz + dy]
+                m = trimesh.creation.icosphere(subdivisions=1, radius=sr)
+                m.apply_translation(offset)
+                m.visual.material = mat
+                meshes.append(m)
+    return meshes
+
+
 def build_parametric_glb(spec: dict[str, Any], output: Path) -> dict[str, Any]:
-    """Generate a deterministic, crisp .glb directly from the conversational AI spec."""
+    """Generate a deterministic, crisp .glb directly from the conversational AI spec or primitive parts."""
     cat = str(spec.get("category", "ring")).lower().strip()
     if cat not in CATEGORY_CHOICES:
         cat = "ring"
+
+    parts = spec.get("parts")
+    if isinstance(parts, list) and len(parts) > 0:
+        meshes = _build_from_parts(parts)
+        if meshes:
+            scene = trimesh.Scene()
+            for idx, m in enumerate(meshes):
+                scene.add_geometry(m, node_name=f"part_{idx}")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            tmp = output.with_suffix(".glb.tmp")
+            scene.export(str(tmp), file_type="glb")
+            tmp.replace(output)
+            return {
+                "worker": "parametric_primitives",
+                "category": cat,
+                "parts": len(meshes),
+                "file_bytes": output.stat().st_size,
+            }
 
     metal_hex = str(spec.get("metal_color", "#d4af37"))
     is_metal = cat in ("ring", "pendant", "hoop", "bangle")
@@ -218,10 +320,11 @@ def build_parametric_glb(spec: dict[str, Any], output: Path) -> dict[str, Any]:
             plate.visual.material = mat
             meshes.append(plate)
 
-            # Ear post / hook behind the earring
-            post = trimesh.creation.cylinder(radius=thick * 0.22, height=thick * 4.5, sections=16)
+            # Ear post / hook flush behind the earring
+            post_len = thick * 4.2
+            post = trimesh.creation.cylinder(radius=thick * 0.22, height=post_len, sections=16)
             post.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
-            post.apply_translation([side_x, ry * 0.35, -thick * 2.5])
+            post.apply_translation([side_x, ry * 0.2, -thick * 0.5 - post_len * 0.5 + 0.0002])
             post.visual.material = mat
             meshes.append(post)
 

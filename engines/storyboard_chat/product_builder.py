@@ -25,6 +25,7 @@ DEFAULT_SPEC: dict[str, Any] = {
     "halo_color": "#f8fafc",
     "side_stone_count": 0,
     "side_stone_color": "#f8fafc",
+    "parts": [],
     "materials_summary": "",
     "confirmed_facts": "",
 }
@@ -76,6 +77,8 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
     for txt_key in ("materials_summary", "confirmed_facts"):
         if isinstance(patch.get(txt_key), str) and patch[txt_key].strip():
             merged[txt_key] = patch[txt_key].strip()[:400]
+    if isinstance(patch.get("parts"), list) and len(patch["parts"]) > 0:
+        merged["parts"] = patch["parts"][:64]
     return merged
 
 
@@ -103,26 +106,29 @@ def process_builder_turn(
         }
 
     system = (
-        "You are Voxora's friendly, practical 3D Product Builder assistant. Talk naturally like a helpful human studio designer — "
-        "be concise (1-2 short sentences), never repeat details you already stated in earlier turns, and acknowledge what you just added to the 3D preview.\n"
-        "On Photo #1: accurately identify the category (`earring` for stud/drop earrings, `hoop` for hoop earrings, `ring` for finger rings, `pendant`, `bangle`, `bottle`, or `box`), "
-        "metal/body color, and visible stones/pearls, then ask for 1 specific next photo if helpful.\n"
-        "On follow-up photos or user messages: merge ONLY newly observed or requested details into `spec_patch` (never revert `category` back to ring if it's already earring/pendant/etc.).\n"
-        "If you have enough info or 3+ photos, set `ready_to_confirm: true` and `requested_shot: \"\"`.\n"
-        "Output ONLY valid JSON (no markdown fences, no extra text):\n"
+        "You are Voxora's friendly, sharp 3D Jewelry & Product Designer AI. Talk naturally like a real studio collaborator — "
+        "be concise (1-2 sentences), never repeat what you already said, and always respond directly to what the user just asked or sent.\n"
+        "You build 3D models by composing geometric primitives (`parts`): `sphere`, `cylinder`, `torus`, `box`, `rhombus`, `cone`, and `ring_of_spheres` "
+        "using exact millimetre dimensions (`pos: [x,y,z]` in mm) and exact `#hex` colors sampled from the photos (e.g. gold `#d4af37`, pearl `#f5efe6`, ruby `#b91c1c`).\n"
+        "- For a pair of earrings, place left & right earrings around `x=-12` and `x=12` (mm) with ear posts behind (`z=-3`).\n"
+        "- Update `spec_patch.parts` with the full current list of primitives whenever you see new shapes/colors/stones or the user asks for an edit.\n"
+        "- If the user asks you to request a specific photo (e.g. 'front photo'), set `requested_shot` to that exact prompt so their phone camera wakes up!\n"
+        "- Otherwise keep `requested_shot` as a short 1-line prompt if another angle is needed, or `\"\"` when ready.\n"
+        "Output ONLY valid JSON (no markdown fences):\n"
         '{"reply": string, "spec_patch": {"category": "ring|earring|pendant|hoop|bangle|bottle|box", "metal_color": "#hex", '
         '"center_stone": {"present": bool, "shape": "round|cushion|oval|emerald|square", "color": "#hex", "size_mm": number}, '
-        '"halo_count": int, "halo_color": "#hex", "side_stone_count": int, "side_stone_color": "#hex", '
-        '"materials_summary": string}, "requested_shot": string, "progress_pct": int, "ready_to_confirm": bool}'
+        '"halo_count": int, "halo_color": "#hex", "materials_summary": string, '
+        '"parts": [{"type": "sphere|cylinder|torus|box|rhombus|cone|ring_of_spheres", "pos": [x,y,z], "radius_mm": num, "height_mm": num, "size_mm": [w,h,d], "major_radius_mm": num, "minor_radius_mm": num, "orbit_radius_mm": num, "sphere_radius_mm": num, "count": int, "plane": "xy|xz|yz", "rot_deg": [rx,ry,rz], "color": "#hex", "metallic": 0-1, "roughness": 0-1}]}, '
+        '"requested_shot": string, "progress_pct": int, "ready_to_confirm": bool}'
     )
 
     context_msg = (
         f"Product name: {name}\nInitial notes: {description}\n"
         f"Current 3D spec in memory: {json.dumps(spec)}\n"
-        f"User text: {user_message or ('[Uploaded a new product photo]' if image_bytes else '')}"
+        f"User message: {user_message or ('[Sent a new product photo]' if image_bytes else '')}"
     )
 
-    content_parts: list[dict[str, Any]] = [{"type": "text", "text": context_msg}]
+    msgs = [{"role": m["role"], "content": m["content"]} for m in history[-10:] if m.get("role") in ("user", "assistant")]
     if image_bytes:
         with Image.open(io.BytesIO(image_bytes)) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
@@ -130,25 +136,36 @@ def process_builder_turn(
             buf = io.BytesIO()
             im.save(buf, format="JPEG", quality=78)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-
-    msgs = [{"role": m["role"], "content": m["content"]} for m in history[-12:] if m.get("role") in ("user", "assistant")]
-    msgs.append({"role": "user", "content": content_parts})
+        msgs.append({"role": "user", "content": [{"type": "text", "text": context_msg}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]})
+    else:
+        msgs.append({"role": "user", "content": context_msg})
 
     parsed: dict[str, Any] = {}
     try:
-        raw = _complete(system, msgs, 650)
+        raw = _complete(system, msgs, 1600)
         res = _parse_json(raw)
         if isinstance(res, dict):
             parsed = res
     except Exception:
-        parsed = {
-            "reply": "Got that photo! I've saved it to your product. Want to send one more angle or tell me any tweaks you'd like?",
-            "spec_patch": {},
-            "requested_shot": "",
-            "progress_pct": min(100, 40 + len(history) * 15),
-            "ready_to_confirm": len(history) >= 3,
-        }
+        if image_bytes is not None:
+            parsed = {
+                "reply": "Got that photo! I've added it to your product. Send another angle or tell me what to adjust in the 3D model.",
+                "spec_patch": {},
+                "requested_shot": "",
+                "progress_pct": min(100, 40 + len(history) * 15),
+                "ready_to_confirm": len(history) >= 3,
+            }
+        else:
+            # Smart text fallback if user asked to wake phone camera
+            low = user_message.lower()
+            req = "Front photo of the product" if "front" in low else "Another clear angle of the product" if any(w in low for w in ("photo", "shot", "request", "camera")) else ""
+            parsed = {
+                "reply": f"Sure — I've opened your phone camera for: {req}" if req else "Got it! Let me know what shape, stone, or color change you'd like in the 3D model.",
+                "spec_patch": {},
+                "requested_shot": req,
+                "progress_pct": min(100, 30 + len(history) * 10),
+                "ready_to_confirm": not req,
+            }
 
     new_spec = _merge_spec(spec, parsed.get("spec_patch") or {})
     pct = max(0, min(100, int(float(parsed.get("progress_pct", 40 if image_bytes else 20)))))
