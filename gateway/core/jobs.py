@@ -1,4 +1,4 @@
-"""Persistent Postgres-backed async job dispatcher for isolated engines."""
+"""In-process dispatcher with persistent job status (interrupted work fails at startup)."""
 from __future__ import annotations
 
 import logging
@@ -24,6 +24,8 @@ def enqueue(
     payload: dict[str, Any],
     runner: Callable[[UUID, dict[str, Any]], dict[str, Any]],
 ) -> UUID:
+    if kind not in _executors:
+        raise ValueError(f"Unknown engine job kind: {kind}")
     job_id = uuid4()
     with db() as c:
         c.execute(
@@ -32,13 +34,26 @@ def enqueue(
             (job_id, kind, ref_id, user_id, Jsonb(payload)),
         )
 
-    def _run() -> None:
+    def _fail(exc: Exception) -> None:
         with db() as c:
             c.execute(
-                "UPDATE voxora_v2.jobs SET state='running', updated_at=now() WHERE id=%s",
-                (job_id,),
+                "UPDATE voxora_v2.jobs SET state='failed', error=%s, updated_at=now() WHERE id=%s",
+                (str(exc)[:400], job_id),
             )
+            if kind == "video_gen":
+                c.execute(
+                    "UPDATE voxora_v2.production_orders SET state='failed', issue=%s, updated_at=now() "
+                    "WHERE project_id=%s AND state IN ('queued', 'rendering')",
+                    (str(exc)[:300], ref_id),
+                )
+
+    def _run() -> None:
         try:
+            with db() as c:
+                c.execute(
+                    "UPDATE voxora_v2.jobs SET state='running', updated_at=now() WHERE id=%s",
+                    (job_id,),
+                )
             result = runner(job_id, payload)
             with db() as c:
                 c.execute(
@@ -47,14 +62,13 @@ def enqueue(
                 )
         except Exception as exc:
             logging.exception("Engine job %s (%s) failed", job_id, kind)
-            with db() as c:
-                c.execute(
-                    "UPDATE voxora_v2.jobs SET state='failed', error=%s, updated_at=now() WHERE id=%s",
-                    (str(exc)[:400], job_id),
-                )
+            _fail(exc)
 
-    pool = _executors.get(kind) or _executors["model_3d"]
-    pool.submit(_run)
+    try:
+        _executors[kind].submit(_run)
+    except Exception as exc:
+        _fail(exc)
+        raise
     return job_id
 
 

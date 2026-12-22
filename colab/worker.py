@@ -42,7 +42,7 @@ def health():
         gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
     except ImportError:
         gpu = None
-    return {"ok": True, "gpu_detected": gpu, "renderer": "3d_package_ready"}
+    return {"ok": True, "gpu_detected": gpu, "renderer": "local_photo_motion", "ai_generation": False, "uses_model_glb": False}
 
 
 def render_video(job: JobIn, folder: Path) -> Path:
@@ -107,6 +107,6 @@ def generate(job: JobIn, authorization: str | None = Header(None)):
         with tempfile.TemporaryDirectory() as tmp:
             res = render_video(job, Path(tmp))
             data = res.read_bytes()
-            return {"video_base64": base64.b64encode(data).decode("ascii")}
+            return {"video_base64": base64.b64encode(data).decode("ascii"), "renderer": "local_photo_motion", "ai_generation": False}
     finally:
         render_lock.release()

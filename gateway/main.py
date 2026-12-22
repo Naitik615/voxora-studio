@@ -1,7 +1,6 @@
 """Voxora Fault-Isolated Core Gateway (FastAPI)."""
 from __future__ import annotations
 
-import shutil
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
@@ -9,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from gateway.auth.router import router as auth_router
 from gateway.core.config import DATA_DIR, media_root, setting, test_mode
+from gateway.core.capabilities import local_capabilities
 from gateway.core.db import db, init_schema
 from gateway.orders.router import router as orders_router
 from gateway.products.router import router as products_router
@@ -69,14 +69,21 @@ def health():
 
     mac_url = setting("MAC_ENGINE_URL")
     mac_ok = False
+    capabilities = {}
     if mac_url:
         try:
             import httpx
 
             r = httpx.get(f"{mac_url.rstrip('/')}/health", timeout=2)
-            mac_ok = r.status_code == 200 and r.json().get("ok", False)
+            remote = r.json() if r.status_code == 200 else {}
+            mac_ok = remote.get("ok") is True
+            if mac_ok:
+                capabilities = remote
         except Exception:
             mac_ok = False
+
+    if not mac_url and test_mode():
+        capabilities = local_capabilities()
 
     return {
         "ok": db_ok,
@@ -84,10 +91,10 @@ def health():
         "media_dir": str(media_root()),
         "mac_engine_node": {"configured": bool(mac_url), "online": mac_ok},
         "engines": {
-            "model_3d": {"ready": mac_ok or True, "backend": "apple_realitykit"},
+            "model_3d": {"ready": capabilities.get("realitykit_ready") is True, "backend": "apple_realitykit"},
             "storyboard_chat": {"ready": bool(setting("VELONA_API_KEY"))},
-            "pixel_preview": {"ready": mac_ok or bool(shutil.which("ffmpeg"))},
-            "video_gen": {"ready": mac_ok or bool(shutil.which("ffmpeg")), "gpu_worker": bool(setting("GPU_URL"))},
+            "pixel_preview": {"ready": capabilities.get("ffmpeg_ready") is True},
+            "video_gen": {"ready": capabilities.get("ffmpeg_ready") is True, "gpu_worker": bool(setting("GPU_URL")), "ai_generation_verified": False},
         },
     }
 

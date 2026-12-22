@@ -14,6 +14,7 @@ from engines.model_3d.engine import apply_ai_edit, build_glb_from_views
 from engines.pixel_preview.engine import render_pixel_preview
 from engines.video_gen.engine import generate_video_package
 from gateway.core.config import setting
+from gateway.core.capabilities import local_capabilities
 
 app = FastAPI(title="Voxora Mac Engine Node", version="3.0.0")
 
@@ -67,15 +68,14 @@ class VideoGenIn(BaseModel):
 
 @app.get("/health")
 def health():
-    from engines.model_3d.engine import CLI_BIN
-
     return {
         "ok": True,
         "node": "mac_engine_server",
         "engines": ["model_3d", "pixel_preview", "video_gen"],
         "model_3d_backend": "apple_realitykit",
-        "realitykit_ready": CLI_BIN.is_file(),
-        "gpu_video_configured": bool(setting("GPU_URL")),
+        **local_capabilities(),
+        "gpu_video_configured": bool(setting("GPU_URL") and setting("GPU_TOKEN")),
+        "ai_generation_verified": False,
     }
 
 

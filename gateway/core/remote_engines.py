@@ -7,11 +7,18 @@ from typing import Any
 
 import httpx
 
-from gateway.core.config import setting
+from gateway.core.config import setting, test_mode
 
 
 def mac_engine_url() -> str:
     return setting("MAC_ENGINE_URL").rstrip("/")
+
+
+def _execution_url() -> str:
+    base = mac_engine_url()
+    if not base and not test_mode():
+        raise RuntimeError("MAC_ENGINE_URL is required in production; local engine execution is restricted to test mode.")
+    return base
 
 
 def _headers() -> dict[str, str]:
@@ -25,7 +32,7 @@ def run_build_3d(
     product_name: str = "",
     product_description: str = "",
 ) -> dict[str, Any]:
-    base = mac_engine_url()
+    base = _execution_url()
     if not base:
         from engines.model_3d.engine import build_glb_from_views
 
@@ -56,7 +63,7 @@ def run_build_3d(
 
 
 def run_edit_3d(glb_path: Path, instruction: str) -> dict[str, Any]:
-    base = mac_engine_url()
+    base = _execution_url()
     if not base:
         from engines.model_3d.engine import apply_ai_edit
 
@@ -75,7 +82,7 @@ def run_edit_3d(glb_path: Path, instruction: str) -> dict[str, Any]:
 
 
 def run_pixel_preview(storyboard: dict[str, Any], photos: list[str], target: Path, color_mode: str) -> dict[str, Any]:
-    base = mac_engine_url()
+    base = _execution_url()
     if not base:
         from engines.pixel_preview.engine import render_pixel_preview
 
@@ -96,7 +103,7 @@ def run_pixel_preview(storyboard: dict[str, Any], photos: list[str], target: Pat
 
 
 def run_video_gen(package: dict[str, Any], clean_target: Path, preview_target: Path) -> dict[str, Any]:
-    base = mac_engine_url()
+    base = _execution_url()
     if not base:
         from engines.video_gen.engine import generate_video_package
 

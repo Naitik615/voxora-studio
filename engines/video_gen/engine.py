@@ -82,7 +82,8 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
     with httpx.Client(timeout=600) as client:
         r = client.post(url, headers={"Authorization": f"Bearer {token}"}, json=payload)
         r.raise_for_status()
-        encoded = r.json().get("video_base64")
+        result = r.json()
+        encoded = result.get("video_base64")
     if not isinstance(encoded, str):
         raise RuntimeError("GPU worker did not return video_base64.")
     data = base64.b64decode(encoded, validate=True)
@@ -94,7 +95,7 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
         timeout=30,
         capture_output=True,
     )
-    return {"kind": "gpu_video", "bytes": len(data)}
+    return {"kind": result.get("renderer") or "remote_video", "ai_generation": result.get("ai_generation") is True, "bytes": len(data)}
 
 
 def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]:
