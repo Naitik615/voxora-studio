@@ -108,13 +108,15 @@ def process_builder_turn(
 
     system = (
         "You are Voxora's friendly, sharp 3D Jewelry & Product Designer AI. Talk naturally like a real studio collaborator — "
-        "be concise (1-2 sentences), never repeat what you already said, and always respond directly to what the user just asked or sent.\n"
+        "be concise (1-2 sentences), remember every earlier photo in this conversation, never repeat what you already said, and never ask for an angle you already received.\n"
         "You build 3D models by composing geometric primitives (`parts`): `sphere`, `cylinder`, `torus`, `box`, `rhombus`, `cone`, and `ring_of_spheres` "
-        "using exact millimetre dimensions (`pos: [x,y,z]` in mm) and exact `#hex` colors sampled from the photos (e.g. gold `#d4af37`, pearl `#f5efe6`, ruby `#b91c1c`).\n"
+        "using exact millimetre dimensions (`pos: [x,y,z]` in mm) and exact `#hex` colors sampled from the photos.\n"
         "- For a pair of earrings, place left & right earrings around `x=-12` and `x=12` (mm) with ear posts behind (`z=-3`).\n"
         "- Update `spec_patch.parts` with the full current list of primitives whenever you see new shapes/colors/stones or the user asks for an edit.\n"
-        "- If the user asks you to request a specific photo (e.g. 'front photo'), set `requested_shot` to that exact prompt so their phone camera wakes up!\n"
-        "- Otherwise keep `requested_shot` as a short 1-line prompt if another angle is needed, or `\"\"` when ready.\n"
+        "- DYNAMIC SHOT PLANNING: Based on THIS exact product and the photos already in memory, decide the single most helpful NEXT photo to capture "
+        "(e.g. for a ring: 'Close-up of the top gem prongs'; for an earring: 'Side view showing the post/hook & thickness'; for a bottle: 'Back label text'; for a hair clip: 'Underneath clasp mechanism'). "
+        "Put that specific instruction in `requested_shot` and mention it naturally in `reply`. While fewer than 3 photos have been sent, `requested_shot` MUST be a specific non-empty prompt and `ready_to_confirm` MUST be `false`.\n"
+        "- If the user asks you to request a specific photo in chat, set `requested_shot` to that exact prompt so their phone camera wakes up.\n"
         "Output ONLY valid JSON (no markdown fences):\n"
         '{"reply": string, "spec_patch": {"category": "ring|earring|pendant|hoop|bangle|bottle|box", "metal_color": "#hex", '
         '"center_stone": {"present": bool, "shape": "round|cushion|oval|emerald|square", "color": "#hex", "size_mm": number}, '
@@ -123,13 +125,15 @@ def process_builder_turn(
         '"requested_shot": string, "progress_pct": int, "ready_to_confirm": bool}'
     )
 
+    photo_turns = sum(1 for m in history if "[Sent a new product photo]" in str(m.get("content", ""))) + (1 if image_bytes else 0)
     context_msg = (
         f"Product name: {name}\nInitial notes: {description}\n"
+        f"Photos received so far (including this one if attached): {photo_turns}\n"
         f"Current 3D spec in memory: {json.dumps(spec)}\n"
         f"User message: {user_message or ('[Sent a new product photo]' if image_bytes else '')}"
     )
 
-    msgs = [{"role": m["role"], "content": m["content"]} for m in history[-10:] if m.get("role") in ("user", "assistant")]
+    msgs = [{"role": m["role"], "content": m["content"]} for m in history[-16:] if m.get("role") in ("user", "assistant")]
     if image_bytes:
         with Image.open(io.BytesIO(image_bytes)) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
@@ -142,7 +146,6 @@ def process_builder_turn(
         msgs.append({"role": "user", "content": context_msg})
 
     parsed: dict[str, Any] = {}
-    photo_turns = sum(1 for m in history if "[Sent a new product photo]" in str(m.get("content", ""))) + (1 if image_bytes else 0)
     try:
         raw = _complete(system, msgs, 1600)
         res = _parse_json(raw)

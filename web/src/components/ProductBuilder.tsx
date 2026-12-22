@@ -14,6 +14,7 @@ type BuilderState = {
     halo_count?: number;
     side_stone_count?: number;
     materials_summary?: string;
+    parts?: unknown[];
   };
   requested_shot: string;
   progress_pct: number;
@@ -35,6 +36,7 @@ export function ProductBuilder({
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [qrUrl, setQrUrl] = useState('');
+  const [showQr, setShowQr] = useState(true);
   const [captureToken, setCaptureToken] = useState('');
   const [modelVer, setModelVer] = useState(1);
   const [err, setErr] = useState('');
@@ -61,7 +63,6 @@ export function ProductBuilder({
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [state?.history.length]);
 
-  // Poll every 2.5s while phone QR is active so phone shots appear live in chat + 3D panel
   useEffect(() => {
     if (!captureToken) return;
     const t = setInterval(() => {
@@ -76,7 +77,8 @@ export function ProductBuilder({
     });
     const full = `${window.location.origin}${res.capture_path}`;
     setCaptureToken(res.token);
-    setQrUrl(await QRCode.toDataURL(full, { width: 170, margin: 1 }));
+    setQrUrl(await QRCode.toDataURL(full, { width: 150, margin: 1 }));
+    setShowQr(true);
   }
 
   async function sendTurn(file?: File | null, forceShot?: string) {
@@ -118,11 +120,11 @@ export function ProductBuilder({
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-        gap: 16,
+        gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+        gap: 18,
         marginTop: 14,
-        padding: 14,
-        borderRadius: 12,
+        padding: 16,
+        borderRadius: 14,
         background: '#f8fafc',
         border: '1px solid #e2e8f0',
       }}
@@ -130,7 +132,10 @@ export function ProductBuilder({
       {/* LEFT PANEL: Conversational AI + Phone QR Sync */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong>AI 3D Builder · {productName}</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <strong>AI 3D Studio</strong>
+            {busy && <span style={{ fontSize: 12, color: '#b45309', fontWeight: 600 }}>Thinking…</span>}
+          </div>
           <span className="tier-pill">{state.progress_pct}%</span>
         </div>
 
@@ -140,42 +145,90 @@ export function ProductBuilder({
 
         <div
           style={{
-            maxHeight: 240,
+            height: 310,
             overflowY: 'auto',
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
-            padding: 10,
+            gap: 10,
+            padding: 12,
             background: '#ffffff',
-            borderRadius: 8,
+            borderRadius: 10,
             border: '1px solid #e2e8f0',
           }}
         >
-          {state.history.map((m, i) => (
-            <div
-              key={i}
-              style={{
-                alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                background: m.role === 'user' ? '#0f172a' : '#f1f5f9',
-                color: m.role === 'user' ? '#ffffff' : '#0f172a',
-                padding: '7px 11px',
-                borderRadius: 10,
-                fontSize: 13,
-                maxWidth: '88%',
-              }}
-            >
-              {m.content}
-            </div>
-          ))}
+          {state.history.map((m, i) => {
+            const isUser = m.role === 'user';
+            const display = m.content === '[Sent a new product photo]' ? '📷 Photo sent' : m.content;
+            return (
+              <div
+                key={i}
+                style={{
+                  alignSelf: isUser ? 'flex-end' : 'flex-start',
+                  maxWidth: '86%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: isUser ? 'flex-end' : 'flex-start',
+                  gap: 2,
+                }}
+              >
+                <span style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                  {isUser ? 'You' : 'Voxora AI'}
+                </span>
+                <div
+                  style={{
+                    background: isUser ? '#0f172a' : '#f1f5f9',
+                    color: isUser ? '#ffffff' : '#0f172a',
+                    padding: '8px 12px',
+                    borderRadius: isUser ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                    fontSize: 13,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {display}
+                </div>
+              </div>
+            );
+          })}
           <div ref={chatEndRef} />
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button className="secondary" type="button" onClick={startQr}>
-            {qrUrl ? 'Refresh Phone QR' : 'Connect Phone Camera (QR)'}
+        {state.requested_shot && (
+          <div
+            style={{
+              fontSize: 12,
+              padding: '7px 10px',
+              borderRadius: 8,
+              background: '#fffbeb',
+              border: '1px solid #fde68a',
+              color: '#92400e',
+            }}
+          >
+            <strong>Next requested shot:</strong> {state.requested_shot}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input
+            value={message}
+            disabled={busy}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="Chat with AI (e.g. 'make the pearls bigger' or 'request side photo')"
+            style={{ flex: 1, marginTop: 0 }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && message.trim() && !busy) void sendTurn(null);
+            }}
+          />
+          <button className="primary" type="button" disabled={busy || !message.trim()} onClick={() => void sendTurn(null)}>
+            Send
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button className="secondary" type="button" onClick={qrUrl ? () => setShowQr((s) => !s) : startQr}>
+            {qrUrl ? (showQr ? 'Hide Phone QR' : 'Show Phone QR') : 'Connect Phone Camera (QR)'}
           </button>
           <label className="upload" style={{ margin: 0 }}>
-            {busy ? 'Updating…' : '+ Send Photo'}
+            {busy ? 'Uploading…' : '+ Send Photo'}
             <input
               type="file"
               accept="image/jpeg,image/png"
@@ -192,20 +245,20 @@ export function ProductBuilder({
               className="secondary"
               type="button"
               disabled={busy}
-              onClick={() => void sendTurn(null, state.requested_shot || 'Take a close-up of the top or side detail')}
+              onClick={() => void sendTurn(null, state.requested_shot || 'Close-up of the next detail or side angle')}
             >
               Wake Phone Camera
             </button>
           )}
         </div>
 
-        {qrUrl && (
-          <div className="qr-box" style={{ marginTop: 4 }}>
+        {qrUrl && showQr && (
+          <div className="qr-box" style={{ marginTop: 2 }}>
             <img src={qrUrl} alt="Phone camera QR" />
             <div>
               <strong>Phone Camera Synced</strong>
-              <p style={{ fontSize: 12, margin: '4px 0' }}>
-                {state.requested_shot ? `Active request: ${state.requested_shot}` : 'Phone is resting (Waiting for next shot)'}
+              <p style={{ fontSize: 12, margin: '4px 0', color: '#475569' }}>
+                {state.requested_shot ? `Camera active: ${state.requested_shot}` : 'Phone is resting (Waiting for next shot)'}
               </p>
               <button className="secondary" type="button" onClick={() => onOpenCapture(captureToken)}>
                 Open Camera Here
@@ -214,20 +267,6 @@ export function ProductBuilder({
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 6 }}>
-          <input
-            value={message}
-            disabled={busy}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="Describe details or ask AI to adjust (e.g. 'add 12 white halo diamonds')"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && message.trim() && !busy) void sendTurn(null);
-            }}
-          />
-          <button className="primary" type="button" disabled={busy || !message.trim()} onClick={() => void sendTurn(null)}>
-            Send
-          </button>
-        </div>
         {err && <small style={{ color: '#dc2626' }}>{err}</small>}
       </div>
 
@@ -239,7 +278,7 @@ export function ProductBuilder({
         ) : (
           <div
             style={{
-              height: 280,
+              height: 310,
               borderRadius: 10,
               background: '#e2e8f0',
               display: 'flex',
@@ -251,16 +290,16 @@ export function ProductBuilder({
               padding: 16,
             }}
           >
-            Send the 1st photo in chat or via QR — your 3D model will appear here and update live.
+            Send Photo #1 via Phone QR or "+ Send Photo" — your 3D model will appear here and update live.
           </div>
         )}
-        <div style={{ fontSize: 12, color: '#475569', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 12, color: '#475569', display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           <span>Type: <strong>{state.spec?.category || '—'}</strong></span>
-          {state.spec?.center_stone?.present && (
-            <span>Center Stone: <strong>{state.spec.center_stone.shape}</strong></span>
+          {Array.isArray(state.spec?.parts) && state.spec.parts.length > 0 && (
+            <span>3D Parts: <strong>{state.spec.parts.length}</strong></span>
           )}
-          {(state.spec?.halo_count || 0) > 0 && (
-            <span>Halo: <strong>{state.spec.halo_count} stones</strong></span>
+          {state.spec?.materials_summary && (
+            <span>Materials: <strong>{state.spec.materials_summary}</strong></span>
           )}
         </div>
       </div>
