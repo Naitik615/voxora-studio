@@ -206,3 +206,16 @@ def api_procedural(body: ProceduralSpec):
         target = Path(tmp) / 'model.glb'
         info = generate_procedural(body, target)
         return {'info': info, 'glb_base64': base64.b64encode(target.read_bytes()).decode('ascii')}
+
+
+class ParametricIn(BaseModel):
+    spec: dict[str, Any]
+
+
+@app.post('/model_3d/parametric', dependencies=[Depends(require_token)])
+def api_parametric(body: ParametricIn):
+    from engines.model_3d.parametric import build_parametric_glb
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / 'model.glb'
+        info = build_parametric_glb(body.spec, target)
+        return {'info': info, 'glb_base64': base64.b64encode(target.read_bytes()).decode('ascii')}

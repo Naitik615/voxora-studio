@@ -173,3 +173,19 @@ def run_procedural(specification: dict, target: Path) -> dict:
     staged.write_bytes(base64.b64decode(result['glb_base64'], validate=True))
     staged.replace(target)
     return result['info']
+
+
+def run_parametric_3d(spec: dict[str, Any], target: Path) -> dict[str, Any]:
+    base = _execution_url()
+    if not base:
+        from engines.model_3d.parametric import build_parametric_glb
+        return build_parametric_glb(spec, target)
+    with httpx.Client(timeout=120) as client:
+        response = client.post(f"{base}/model_3d/parametric", headers=_headers(), json={"spec": spec})
+        response.raise_for_status()
+        result = response.json()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_suffix(".tmp.glb")
+    staged.write_bytes(base64.b64decode(result["glb_base64"], validate=True))
+    staged.replace(target)
+    return result["info"]

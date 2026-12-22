@@ -99,6 +99,18 @@ def init_schema() -> None:
                 created_at timestamptz NOT NULL DEFAULT now()
             )"""
         )
+        c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS requested_shot text")
+        c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS session_state text NOT NULL DEFAULT 'awaiting_shot'")
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS voxora_v2.product_builder_state (
+                product_id uuid PRIMARY KEY REFERENCES voxora_v2.products(id) ON DELETE CASCADE,
+                history jsonb NOT NULL DEFAULT '[]'::jsonb,
+                spec jsonb NOT NULL DEFAULT '{}'::jsonb,
+                requested_shot text,
+                progress_pct int NOT NULL DEFAULT 0,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )"""
+        )
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.product_profiles (
                 product_id uuid PRIMARY KEY REFERENCES voxora_v2.products(id) ON DELETE CASCADE,

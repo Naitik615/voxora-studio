@@ -1,0 +1,220 @@
+"""Incremental Parametric 3D Product Builder (Ring, Pendant, Hoop, Bangle, Bottle, Box)."""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import trimesh
+from trimesh.visual.material import PBRMaterial
+
+CATEGORY_CHOICES = ("ring", "pendant", "hoop", "bangle", "bottle", "box")
+STONE_SHAPES = ("round", "cushion", "oval", "emerald")
+
+
+def _hex_to_rgba(hex_color: str, alpha: int = 255) -> list[int]:
+    s = str(hex_color or "#d4af37").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6:
+        s = "d4af37"
+    try:
+        r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError:
+        r, g, b = 212, 175, 55
+    return [r, g, b, alpha]
+
+
+def _metal_material(hex_color: str, metallic: float = 0.88, roughness: float = 0.22) -> PBRMaterial:
+    rgba = _hex_to_rgba(hex_color, 255)
+    return PBRMaterial(
+        baseColorFactor=[c / 255.0 for c in rgba],
+        metallicFactor=metallic,
+        roughnessFactor=roughness,
+    )
+
+
+def _stone_material(hex_color: str) -> PBRMaterial:
+    rgba = _hex_to_rgba(hex_color, 255)
+    return PBRMaterial(
+        baseColorFactor=[c / 255.0 for c in rgba],
+        metallicFactor=0.05,
+        roughnessFactor=0.08,
+    )
+
+
+def _make_gem(shape: str, radius: float, height: float, mat: PBRMaterial) -> trimesh.Trimesh:
+    if shape == "cushion":
+        gem = trimesh.creation.icosphere(subdivisions=1, radius=radius)
+        gem.apply_scale([1.0, 0.72, 1.0])
+    elif shape == "oval":
+        gem = trimesh.creation.icosphere(subdivisions=2, radius=radius)
+        gem.apply_scale([0.82, 0.65, 1.15])
+    elif shape == "emerald":
+        gem = trimesh.creation.box(extents=[radius * 1.6, height, radius * 2.1])
+    else:
+        gem = trimesh.creation.icosphere(subdivisions=2, radius=radius)
+        gem.apply_scale([1.0, 0.72, 1.0])
+    gem.visual.material = mat
+    return gem
+
+
+def _build_ring(spec: dict[str, Any], metal_mat: PBRMaterial) -> list[trimesh.Trimesh]:
+    meshes: list[trimesh.Trimesh] = []
+    ring_r = float(spec.get("ring_radius_mm", 9.5)) / 1000.0
+    tube_r = float(spec.get("band_thickness_mm", 1.35)) / 1000.0
+    band = trimesh.creation.torus(major_radius=ring_r, minor_radius=tube_r, major_sections=64, minor_sections=24)
+    band.visual.material = metal_mat
+    meshes.append(band)
+
+    c_stone = spec.get("center_stone") or {}
+    if c_stone.get("present"):
+        sr = max(0.0012, min(0.008, float(c_stone.get("size_mm", 5.0)) / 2000.0))
+        s_mat = _stone_material(c_stone.get("color", "#e11d48"))
+        head_y = ring_r + tube_r + sr * 0.55
+
+        # Prong basket / bezel seat
+        collet = trimesh.creation.cylinder(radius=sr * 1.08, height=sr * 0.9, sections=24)
+        collet.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+        collet.apply_translation([0.0, head_y - sr * 0.25, 0.0])
+        collet.visual.material = metal_mat
+        meshes.append(collet)
+
+        gem = _make_gem(str(c_stone.get("shape", "round")), sr, sr * 0.75, s_mat)
+        gem.apply_translation([0.0, head_y + sr * 0.15, 0.0])
+        meshes.append(gem)
+
+        halo_count = int(spec.get("halo_count", 0) or 0)
+        if halo_count > 0:
+            halo_mat = _stone_material(spec.get("halo_color", "#f8fafc"))
+            halo_r = sr * 1.35
+            dot_r = max(0.00055, sr * 0.24)
+            for i in range(min(24, halo_count)):
+                ang = (2 * math.pi * i) / min(24, halo_count)
+                h_gem = trimesh.creation.icosphere(subdivisions=1, radius=dot_r)
+                h_gem.apply_translation([math.cos(ang) * halo_r, head_y + sr * 0.05, math.sin(ang) * halo_r])
+                h_gem.visual.material = halo_mat
+                meshes.append(h_gem)
+
+    side_count = int(spec.get("side_stone_count", 0) or 0)
+    if side_count > 0:
+        side_mat = _stone_material(spec.get("side_stone_color", "#f8fafc"))
+        dot_r = max(0.0005, tube_r * 0.55)
+        per_side = min(8, max(1, side_count // 2))
+        for side in (-1, 1):
+            for i in range(per_side):
+                ang = side * (0.28 + i * 0.16)
+                x = math.sin(ang) * (ring_r + tube_r * 0.85)
+                y = math.cos(ang) * (ring_r + tube_r * 0.85)
+                sg = trimesh.creation.icosphere(subdivisions=1, radius=dot_r)
+                sg.apply_translation([x, y, 0.0])
+                sg.visual.material = side_mat
+                meshes.append(sg)
+    return meshes
+
+
+def _build_pendant(spec: dict[str, Any], metal_mat: PBRMaterial) -> list[trimesh.Trimesh]:
+    meshes: list[trimesh.Trimesh] = []
+    rx = float(spec.get("width_mm", 14.0)) / 2000.0
+    ry = float(spec.get("height_mm", 18.0)) / 2000.0
+    thick = float(spec.get("thickness_mm", 2.2)) / 1000.0
+    plate = trimesh.creation.cylinder(radius=1.0, height=thick, sections=48)
+    plate.apply_scale([rx, ry, 1.0])
+    plate.visual.material = metal_mat
+    meshes.append(plate)
+
+    # Top bail loop
+    bail = trimesh.creation.torus(major_radius=rx * 0.22, minor_radius=thick * 0.28, major_sections=24, minor_sections=12)
+    bail.apply_translation([0.0, ry + rx * 0.18, 0.0])
+    bail.visual.material = metal_mat
+    meshes.append(bail)
+
+    c_stone = spec.get("center_stone") or {}
+    if c_stone.get("present"):
+        sr = max(0.0015, min(rx * 0.65, float(c_stone.get("size_mm", 6.0)) / 2000.0))
+        gem = _make_gem(str(c_stone.get("shape", "oval")), sr, thick * 0.8, _stone_material(c_stone.get("color", "#e11d48")))
+        gem.apply_translation([0.0, 0.0, thick * 0.55])
+        meshes.append(gem)
+
+    halo_count = int(spec.get("halo_count", 0) or 0)
+    if halo_count > 0:
+        halo_mat = _stone_material(spec.get("halo_color", "#f8fafc"))
+        for i in range(min(24, halo_count)):
+            ang = (2 * math.pi * i) / min(24, halo_count)
+            sg = trimesh.creation.icosphere(subdivisions=1, radius=max(0.0006, rx * 0.09))
+            sg.apply_translation([math.cos(ang) * rx * 0.72, math.sin(ang) * ry * 0.72, thick * 0.52])
+            sg.visual.material = halo_mat
+            meshes.append(sg)
+    return meshes
+
+
+def _build_hoop(spec: dict[str, Any], metal_mat: PBRMaterial) -> list[trimesh.Trimesh]:
+    r = float(spec.get("width_mm", 22.0)) / 2000.0
+    tube = float(spec.get("band_thickness_mm", 1.8)) / 1000.0
+    hoop = trimesh.creation.torus(major_radius=r, minor_radius=tube, major_sections=64, minor_sections=24)
+    hoop.visual.material = metal_mat
+    meshes = [hoop]
+    side_count = int(spec.get("side_stone_count", 0) or 0)
+    if side_count > 0:
+        s_mat = _stone_material(spec.get("side_stone_color", "#f8fafc"))
+        for i in range(min(18, side_count)):
+            ang = -math.pi * 0.45 + (math.pi * 0.9 * i) / max(1, min(18, side_count) - 1)
+            sg = trimesh.creation.icosphere(subdivisions=1, radius=tube * 0.6)
+            sg.apply_translation([math.cos(ang) * (r + tube * 0.8), math.sin(ang) * (r + tube * 0.8), 0.0])
+            sg.visual.material = s_mat
+            meshes.append(sg)
+    return meshes
+
+
+def _build_bottle_or_box(spec: dict[str, Any], category: str, mat: PBRMaterial) -> list[trimesh.Trimesh]:
+    w = float(spec.get("width_mm", 45.0)) / 1000.0
+    h = float(spec.get("height_mm", 110.0)) / 1000.0
+    d = float(spec.get("thickness_mm", 45.0)) / 1000.0
+    if category == "bottle":
+        body = trimesh.creation.cylinder(radius=w / 2.0, height=h * 0.78, sections=40)
+        body.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+        body.visual.material = mat
+        cap = trimesh.creation.cylinder(radius=w * 0.28, height=h * 0.22, sections=32)
+        cap.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+        cap.apply_translation([0.0, h * 0.5, 0.0])
+        cap.visual.material = _metal_material(spec.get("accent_color", "#1e293b"), metallic=0.2, roughness=0.35)
+        return [body, cap]
+    box = trimesh.creation.box(extents=[w, h, d])
+    box.visual.material = mat
+    return [box]
+
+
+def build_parametric_glb(spec: dict[str, Any], output: Path) -> dict[str, Any]:
+    """Generate a deterministic, crisp .glb directly from the conversational AI spec."""
+    cat = str(spec.get("category", "ring")).lower().strip()
+    if cat not in CATEGORY_CHOICES:
+        cat = "ring"
+
+    metal_hex = str(spec.get("metal_color", "#d4af37"))
+    is_metal = cat in ("ring", "pendant", "hoop", "bangle")
+    mat = _metal_material(metal_hex, metallic=0.88 if is_metal else 0.15, roughness=0.22 if is_metal else 0.45)
+
+    if cat == "ring":
+        meshes = _build_ring(spec, mat)
+    elif cat == "pendant":
+        meshes = _build_pendant(spec, mat)
+    elif cat in ("hoop", "bangle"):
+        meshes = _build_hoop(spec, mat)
+    else:
+        meshes = _build_bottle_or_box(spec, cat, mat)
+
+    scene = trimesh.Scene()
+    for idx, m in enumerate(meshes):
+        scene.add_geometry(m, node_name=f"part_{idx}")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = output.with_suffix(".glb.tmp")
+    scene.export(str(tmp), file_type="glb")
+    tmp.replace(output)
+    return {
+        "worker": "parametric_incremental",
+        "category": cat,
+        "parts": len(meshes),
+        "file_bytes": output.stat().st_size,
+    }

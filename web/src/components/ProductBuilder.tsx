@@ -1,0 +1,260 @@
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { api, apiUrl } from '../api';
+import { ModelViewer } from './ModelViewer';
+
+type ChatMsg = { role: 'user' | 'assistant'; content: string };
+
+type BuilderState = {
+  history: ChatMsg[];
+  spec: {
+    category?: string;
+    metal_color?: string;
+    center_stone?: { present?: boolean; shape?: string; color?: string; size_mm?: number };
+    halo_count?: number;
+    side_stone_count?: number;
+    materials_summary?: string;
+  };
+  requested_shot: string;
+  progress_pct: number;
+  has_model: boolean;
+};
+
+export function ProductBuilder({
+  productId,
+  productName,
+  onModelUpdated,
+  onOpenCapture,
+}: {
+  productId: string;
+  productName: string;
+  onModelUpdated: () => void;
+  onOpenCapture: (token: string) => void;
+}) {
+  const [state, setState] = useState<BuilderState | null>(null);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [qrUrl, setQrUrl] = useState('');
+  const [captureToken, setCaptureToken] = useState('');
+  const [modelVer, setModelVer] = useState(1);
+  const [err, setErr] = useState('');
+
+  async function fetchState(bumpModel = false) {
+    const data = await api<BuilderState>(`/products/${productId}/builder`);
+    setState((prev) => {
+      if (bumpModel || (data.has_model && prev && data.history.length !== prev.history.length)) {
+        setModelVer((v) => v + 1);
+        onModelUpdated();
+      }
+      return data;
+    });
+  }
+
+  useEffect(() => {
+    void fetchState(false);
+  }, [productId]);
+
+  // Poll every 2.5s while phone QR is active so phone shots appear live in chat + 3D panel
+  useEffect(() => {
+    if (!captureToken) return;
+    const t = setInterval(() => {
+      void fetchState(false);
+    }, 2500);
+    return () => clearInterval(t);
+  }, [captureToken, productId]);
+
+  async function startQr() {
+    const res = await api<{ token: string; capture_path: string }>(`/products/${productId}/capture-session`, {
+      method: 'POST',
+    });
+    const full = `${window.location.origin}${res.capture_path}`;
+    setCaptureToken(res.token);
+    setQrUrl(await QRCode.toDataURL(full, { width: 170, margin: 1 }));
+  }
+
+  async function sendTurn(file?: File | null, forceShot?: string) {
+    setBusy(true);
+    setErr('');
+    try {
+      const form = new FormData();
+      if (message.trim()) form.append('message', message.trim());
+      if (forceShot !== undefined) form.append('request_shot', forceShot);
+      if (file) form.append('file', file);
+
+      const res = await fetch(apiUrl(`/products/${productId}/builder/turn`), {
+        method: 'POST',
+        credentials: 'include',
+        body: form,
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || 'Builder update failed');
+      }
+      const next: BuilderState = await res.json();
+      setState(next);
+      setMessage('');
+      if (next.has_model) {
+        setModelVer((v) => v + 1);
+        onModelUpdated();
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to update 3D builder');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!state) return <div className="hint">Loading live 3D builder…</div>;
+
+  return (
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+        gap: 16,
+        marginTop: 14,
+        padding: 14,
+        borderRadius: 12,
+        background: '#f8fafc',
+        border: '1px solid #e2e8f0',
+      }}
+    >
+      {/* LEFT PANEL: Conversational AI + Phone QR Sync */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong>AI 3D Builder · {productName}</strong>
+          <span className="tier-pill">{state.progress_pct}%</span>
+        </div>
+
+        <div className="progress-wrap">
+          <div className="progress-bar" style={{ width: `${state.progress_pct}%` }} />
+        </div>
+
+        <div
+          style={{
+            maxHeight: 240,
+            overflowY: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            padding: 10,
+            background: '#ffffff',
+            borderRadius: 8,
+            border: '1px solid #e2e8f0',
+          }}
+        >
+          {state.history.map((m, i) => (
+            <div
+              key={i}
+              style={{
+                alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
+                background: m.role === 'user' ? '#0f172a' : '#f1f5f9',
+                color: m.role === 'user' ? '#ffffff' : '#0f172a',
+                padding: '7px 11px',
+                borderRadius: 10,
+                fontSize: 13,
+                maxWidth: '88%',
+              }}
+            >
+              {m.content}
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="secondary" type="button" onClick={startQr}>
+            {qrUrl ? 'Refresh Phone QR' : 'Connect Phone Camera (QR)'}
+          </button>
+          <label className="upload" style={{ margin: 0 }}>
+            {busy ? 'Updating…' : '+ Send Photo'}
+            <input
+              type="file"
+              accept="image/jpeg,image/png"
+              disabled={busy}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void sendTurn(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          {captureToken && (
+            <button
+              className="secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => void sendTurn(null, state.requested_shot || 'Take a close-up of the top or side detail')}
+            >
+              Wake Phone Camera
+            </button>
+          )}
+        </div>
+
+        {qrUrl && (
+          <div className="qr-box" style={{ marginTop: 4 }}>
+            <img src={qrUrl} alt="Phone camera QR" />
+            <div>
+              <strong>Phone Camera Synced</strong>
+              <p style={{ fontSize: 12, margin: '4px 0' }}>
+                {state.requested_shot ? `Active request: ${state.requested_shot}` : 'Phone is resting (Waiting for next shot)'}
+              </p>
+              <button className="secondary" type="button" onClick={() => onOpenCapture(captureToken)}>
+                Open Camera Here
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input
+            value={message}
+            disabled={busy}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="Describe details or ask AI to adjust (e.g. 'add 12 white halo diamonds')"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && message.trim() && !busy) void sendTurn(null);
+            }}
+          />
+          <button className="primary" type="button" disabled={busy || !message.trim()} onClick={() => void sendTurn(null)}>
+            Send
+          </button>
+        </div>
+        {err && <small style={{ color: '#dc2626' }}>{err}</small>}
+      </div>
+
+      {/* RIGHT PANEL: Real-Time 3D Preview */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <strong>Live 3D Preview</strong>
+        {state.has_model ? (
+          <ModelViewer productId={productId} refreshKey={modelVer} />
+        ) : (
+          <div
+            style={{
+              height: 280,
+              borderRadius: 10,
+              background: '#e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#475569',
+              fontSize: 13,
+              textAlign: 'center',
+              padding: 16,
+            }}
+          >
+            Send the 1st photo in chat or via QR — your 3D model will appear here and update live.
+          </div>
+        )}
+        <div style={{ fontSize: 12, color: '#475569', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <span>Type: <strong>{state.spec?.category || '—'}</strong></span>
+          {state.spec?.center_stone?.present && (
+            <span>Center Stone: <strong>{state.spec.center_stone.shape}</strong></span>
+          )}
+          {(state.spec?.halo_count || 0) > 0 && (
+            <span>Halo: <strong>{state.spec.halo_count} stones</strong></span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -5,6 +5,7 @@ import type { JobStatus, Photo, Product, ProductProfile } from '../types';
 import { ProceduralModelForm, type ProceduralParameters } from './ProceduralModelForm';
 import { ModelViewer } from './ModelViewer';
 import { JewelryMaskEditor } from './JewelryMaskEditor';
+import { ProductBuilder } from './ProductBuilder';
 
 function ProductCard({
   product,
@@ -251,6 +252,18 @@ function ProductCard({
           ))}
         </div>
       )}
+
+      <ProductBuilder
+        productId={product.id}
+        productName={product.name}
+        onOpenCapture={onOpenCapture}
+        onModelUpdated={() => {
+          setModelJob({ state: 'done' });
+          setModelVersion((v) => v + 1);
+          void loadDetails();
+          void onRefresh();
+        }}
+      />
 
       <ProceduralModelForm saved={modelDetails.method === 'procedural' ? modelDetails.specification : undefined} productId={product.id} disabled={photos.length === 0 || busy || ['queued', 'running'].includes(modelJob.state)} onBuilt={setModelJob} />
       {maskPhotoId && photos.find(p => p.id === maskPhotoId) && <JewelryMaskEditor

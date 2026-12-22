@@ -285,16 +285,104 @@ def approve_photo_mask(pid: UUID, photo_id: UUID, body: MaskApproval, uid: UUID 
 # --- Level 2 Guided Live Camera Capture Sessions ---
 
 
+def _run_builder_update(
+    uid: UUID,
+    pid: UUID,
+    name: str,
+    desc: str,
+    image_bytes: bytes | None = None,
+    user_message: str = "",
+    force_shot: str | None = None,
+) -> dict:
+    """Run conversational AI builder turn with persistent memory, update 3D GLB, and sync capture session."""
+    from psycopg.types.json import Jsonb
+    from engines.storyboard_chat.product_builder import DEFAULT_SPEC, process_builder_turn
+    from gateway.core.remote_engines import run_parametric_3d
+
+    with db() as c:
+        row = c.execute(
+            "SELECT history, spec, requested_shot, progress_pct FROM voxora_v2.product_builder_state WHERE product_id=%s",
+            (pid,),
+        ).fetchone()
+    history = list(row[0]) if row and isinstance(row[0], list) else []
+    spec = dict(row[1]) if row and isinstance(row[1], dict) else dict(DEFAULT_SPEC)
+
+    if force_shot is not None:
+        shot = force_shot.strip()[:140]
+        reply = f"Requested photo on your phone: {shot}" if shot else "Paused phone camera."
+        history.append({"role": "assistant", "content": reply})
+        with db() as c:
+            c.execute(
+                """INSERT INTO voxora_v2.product_builder_state (product_id, history, spec, requested_shot, progress_pct)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (product_id) DO UPDATE
+                   SET history=excluded.history, requested_shot=excluded.requested_shot, updated_at=now()""",
+                (pid, Jsonb(history[-30:]), Jsonb(spec), shot, row[3] if row else 0),
+            )
+            c.execute(
+                """UPDATE voxora_v2.capture_sessions
+                   SET requested_shot=%s, session_state=%s
+                   WHERE product_id=%s AND status='active'""",
+                (shot, "awaiting_shot" if shot else "waiting", pid),
+            )
+        return {"history": history[-30:], "spec": spec, "requested_shot": shot, "progress_pct": row[3] if row else 0, "ready_to_confirm": False}
+
+    turn = process_builder_turn(name, desc, history, spec, image_bytes=image_bytes, user_message=user_message)
+    user_entry = user_message.strip() or ("[Sent a new product photo]" if image_bytes else "")
+    if user_entry:
+        history.append({"role": "user", "content": user_entry})
+    history.append({"role": "assistant", "content": turn["reply"]})
+
+    # Rebuild incremental 3D GLB immediately
+    model_key = f"{uid}/products/{pid}/model.glb"
+    model_path = storage.get_path(model_key)
+    info = run_parametric_3d(turn["spec"], model_path)
+
+    with db() as c:
+        c.execute(
+            """INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
+               VALUES (%s, 'parametric_live', %s, %s)
+               ON CONFLICT (product_id) DO UPDATE SET quality='parametric_live', storage_key=excluded.storage_key, details=excluded.details""",
+            (pid, model_key, Jsonb({"method": "parametric_live", "info": info, "spec": turn["spec"], "accepts_approximation": True})),
+        )
+        c.execute("UPDATE voxora_v2.products SET status='model_ready' WHERE id=%s", (pid,))
+        c.execute(
+            """INSERT INTO voxora_v2.product_builder_state (product_id, history, spec, requested_shot, progress_pct)
+               VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (product_id) DO UPDATE
+               SET history=excluded.history, spec=excluded.spec, requested_shot=excluded.requested_shot,
+                   progress_pct=excluded.progress_pct, updated_at=now()""",
+            (pid, Jsonb(history[-30:]), Jsonb(turn["spec"]), turn["requested_shot"], turn["progress_pct"]),
+        )
+        c.execute(
+            """UPDATE voxora_v2.capture_sessions
+               SET requested_shot=%s, session_state=%s
+               WHERE product_id=%s AND status='active'""",
+            (turn["requested_shot"], "awaiting_shot" if turn["requested_shot"] else "waiting", pid),
+        )
+
+    return {
+        "history": history[-30:],
+        "spec": turn["spec"],
+        "requested_shot": turn["requested_shot"],
+        "progress_pct": turn["progress_pct"],
+        "ready_to_confirm": turn["ready_to_confirm"],
+        "has_model": True,
+    }
+
+
 @router.post("/products/{pid}/capture-session")
 def create_capture_session(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         _require_product(c, pid, uid)
+        b_row = c.execute("SELECT requested_shot FROM voxora_v2.product_builder_state WHERE product_id=%s", (pid,)).fetchone()
+        req_shot = (b_row[0] if b_row and b_row[0] else None) or "Main front photo of the product"
         token = secrets.token_urlsafe(24)
         expires = datetime.now(timezone.utc) + timedelta(minutes=30)
         c.execute(
-            """INSERT INTO voxora_v2.capture_sessions (token, product_id, user_id, expires_at)
-               VALUES (%s, %s, %s, %s)""",
-            (token, pid, uid, expires),
+            """INSERT INTO voxora_v2.capture_sessions (token, product_id, user_id, requested_shot, session_state, expires_at)
+               VALUES (%s, %s, %s, %s, 'awaiting_shot', %s)""",
+            (token, pid, uid, req_shot, expires),
         )
     return {"token": token, "capture_path": f"/capture/{token}", "expires_at": expires.isoformat()}
 
@@ -303,7 +391,7 @@ def create_capture_session(pid: UUID, uid: UUID = Depends(current_user)):
 def get_capture_session(token: str):
     with db() as c:
         row = c.execute(
-            """SELECT cs.product_id, p.name, cs.status, cs.captured_count
+            """SELECT cs.product_id, p.name, cs.status, cs.captured_count, cs.requested_shot, cs.session_state
                FROM voxora_v2.capture_sessions cs
                JOIN voxora_v2.products p ON p.id=cs.product_id
                WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active'""",
@@ -311,7 +399,14 @@ def get_capture_session(token: str):
         ).fetchone()
     if not row:
         raise HTTPException(404, "Capture link expired or invalid.")
-    return {"product_id": str(row[0]), "product_name": row[1], "status": row[2], "captured_count": row[3]}
+    return {
+        "product_id": str(row[0]),
+        "product_name": row[1],
+        "status": row[2],
+        "captured_count": row[3],
+        "requested_shot": row[4] or "",
+        "session_state": row[5] or "awaiting_shot",
+    }
 
 
 @router.post("/capture/{token}/plan")
@@ -342,20 +437,22 @@ async def plan_capture_session(token: str, file: UploadFile = File()):
 async def upload_capture_photo(
     token: str,
     file: UploadFile = File(),
-    angle: str = Form("orbit"),
+    angle: str = Form("other"),
     azimuth_deg: float | None = Form(None),
     elevation_deg: float | None = Form(None),
 ):
     with db() as c:
         row = c.execute(
-            """SELECT cs.product_id, cs.user_id
+            """SELECT cs.product_id, cs.user_id, p.name, p.description
                FROM voxora_v2.capture_sessions cs
+               JOIN voxora_v2.products p ON p.id=cs.product_id
                WHERE cs.token=%s AND cs.expires_at>now()""",
             (token,),
         ).fetchone()
-    if not row:
-        raise HTTPException(404, "Capture session expired.")
-    pid, uid = row
+        if not row:
+            raise HTTPException(404, "Capture session expired.")
+        c.execute("UPDATE voxora_v2.capture_sessions SET session_state='waiting' WHERE token=%s", (token,))
+    pid, uid, name, desc = row
     raw = await file.read(25 * 1024 * 1024 + 1)
     saved = _save_photo(uid, pid, raw, file.filename or f"{angle}.jpg", angle, azimuth_deg, elevation_deg)
     with db() as c:
@@ -363,7 +460,58 @@ async def upload_capture_photo(
             "UPDATE voxora_v2.capture_sessions SET captured_count=captured_count+1 WHERE token=%s RETURNING captured_count",
             (token,),
         ).fetchone()
-    return {"saved": saved, "captured_count": cnt[0] if cnt else 1}
+    builder = _run_builder_update(uid, pid, name, desc, image_bytes=raw)
+    return {"saved": saved, "captured_count": cnt[0] if cnt else 1, "builder": builder}
+
+
+@router.get("/products/{pid}/builder")
+def get_product_builder(pid: UUID, uid: UUID = Depends(current_user)):
+    from engines.storyboard_chat.product_builder import DEFAULT_SPEC
+
+    with db() as c:
+        prod = _require_product(c, pid, uid)
+        row = c.execute(
+            "SELECT history, spec, requested_shot, progress_pct FROM voxora_v2.product_builder_state WHERE product_id=%s",
+            (pid,),
+        ).fetchone()
+        has_model = c.execute("SELECT 1 FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone() is not None
+    if not row:
+        return {
+            "history": [
+                {
+                    "role": "assistant",
+                    "content": f"Ready to build **{prod[1]}**! Scan the QR code with your phone or upload the main front photo so I can identify the product and start building its 3D preview.",
+                }
+            ],
+            "spec": DEFAULT_SPEC,
+            "requested_shot": "Main front photo of the product",
+            "progress_pct": 0,
+            "has_model": has_model,
+        }
+    return {
+        "history": row[0],
+        "spec": row[1],
+        "requested_shot": row[2] or "",
+        "progress_pct": row[3],
+        "has_model": has_model,
+    }
+
+
+@router.post("/products/{pid}/builder/turn")
+async def post_product_builder_turn(
+    pid: UUID,
+    message: str = Form(""),
+    request_shot: str | None = Form(None),
+    file: UploadFile | None = File(None),
+    uid: UUID = Depends(current_user),
+):
+    with db() as c:
+        prod = _require_product(c, pid, uid)
+    raw = None
+    if file is not None:
+        raw = await file.read(25 * 1024 * 1024 + 1)
+        _save_photo(uid, pid, raw, file.filename or "photo.png", "other", None, None)
+    return _run_builder_update(uid, pid, prod[1], prod[2], image_bytes=raw, user_message=message, force_shot=request_shot)
 
 
 @router.post("/capture/{token}/analyze-coverage")
