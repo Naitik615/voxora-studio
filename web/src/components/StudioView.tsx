@@ -313,28 +313,47 @@ export function StudioView({
             ) : (
               <>
                 <p>{story.storyboard.summary}</p>
-                {(story.storyboard as { music_style?: string }).music_style && (
-                  <small className="hint" style={{ display: 'block', marginBottom: 8 }}>
-                    Music / Sound: {(story.storyboard as { music_style?: string }).music_style}
-                  </small>
-                )}
-                {story.storyboard.scenes.map((s, i) => (
-                  <div className="scene" key={i}>
-                    <strong>
-                      {i + 1}. {s.title} · {s.seconds}s
-                    </strong>
-                    <p>{s.visual}</p>
-                    {s.on_screen_text && (
-                      <div style={{ fontSize: 12, color: '#92400e', marginBottom: 4 }}>
-                        Text overlay: “{s.on_screen_text}”
-                      </div>
+                {((story.storyboard as { hook_strategy?: string; color_lighting?: string; music_style?: string }).hook_strategy ||
+                  (story.storyboard as { color_lighting?: string }).color_lighting ||
+                  (story.storyboard as { music_style?: string }).music_style) && (
+                  <div className="profile" style={{ marginBottom: 10 }}>
+                    {(story.storyboard as { hook_strategy?: string }).hook_strategy && (
+                      <p><strong>Hook Strategy:</strong> {(story.storyboard as { hook_strategy?: string }).hook_strategy}</p>
                     )}
-                    <small className="hint">
-                      Camera: {s.camera} · Angle: {s.product_angle}
-                      {(s as { audio_mood?: string }).audio_mood ? ` · Audio: ${(s as { audio_mood?: string }).audio_mood}` : ''}
-                    </small>
+                    {(story.storyboard as { color_lighting?: string }).color_lighting && (
+                      <p><strong>Color &amp; Lighting:</strong> {(story.storyboard as { color_lighting?: string }).color_lighting}</p>
+                    )}
+                    {(story.storyboard as { music_style?: string }).music_style && (
+                      <p><strong>Music / Audio Arc:</strong> {(story.storyboard as { music_style?: string }).music_style}</p>
+                    )}
                   </div>
-                ))}
+                )}
+                {story.storyboard.scenes.map((s, i) => {
+                  const ext = s as { lighting?: string; sfx?: string; audio_mood?: string };
+                  return (
+                    <div className="scene" key={i}>
+                      <strong>
+                        {i + 1}. {s.title} · {s.seconds}s
+                      </strong>
+                      <p>{s.visual}</p>
+                      {s.on_screen_text && (
+                        <div style={{ fontSize: 12, color: '#92400e', marginBottom: 4 }}>
+                          Text overlay: “{s.on_screen_text}”
+                        </div>
+                      )}
+                      <small className="hint" style={{ display: 'block' }}>
+                        Camera: {s.camera} · Angle: {s.product_angle}
+                      </small>
+                      {(ext.lighting || ext.sfx || ext.audio_mood) && (
+                        <small className="hint" style={{ display: 'block' }}>
+                          {ext.lighting ? `Lighting: ${ext.lighting}` : ''}
+                          {ext.lighting && (ext.sfx || ext.audio_mood) ? ' · ' : ''}
+                          {ext.sfx ? `SFX: ${ext.sfx}` : ext.audio_mood ? `Audio: ${ext.audio_mood}` : ''}
+                        </small>
+                      )}
+                    </div>
+                  );
+                })}
 
                 <div className="controls">
                   <button className="primary" disabled={busy || ['queued', 'running'].includes(pixelJob.state)} onClick={applyPixelChanges}>

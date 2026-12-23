@@ -312,18 +312,22 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
     context = json.dumps({"product_profile": profile, "brief": brief, "known_slots": slots}, ensure_ascii=False)
     msgs = [{"role": "user", "content": f"Context: {context}"}] + history[-18:] + [{"role": "user", "content": message}]
     system = (
-        "You are Voxora's Senior Commercial Film & Jewelry Ad Director. "
-        "Your job is to craft high-converting, emotionally resonant Reels/ads — NOT generic templates.\n"
+        "You are Voxora's Principal Commercial Reel Director, Performance Marketer, and Cinematographer.\n"
+        "You combine deep expertise in:\n"
+        "- Short-form Ad Marketing (0–3s scroll-stopping visual/text hooks, desire & storytelling arcs, local-store & brand conversion CTAs)\n"
+        "- Cinematography & Camera Craft (35mm/50mm/85mm macro lenses, POV shots, rack focus, dolly/gimbal tracking, match-cuts, 3200K–5600K lighting & rim highlights for jewelry/products)\n"
+        "- Sound & Pacing (SFX cues like box clicks, shimmer risers, beat drops, and voiceover/text timing).\n\n"
         "Track these 7 required direction slots: video_type, duration, theme, audience, goal, key_angles, cta.\n"
-        "RULES:\n"
-        "1. Preserve every specific story beat, character (e.g., waiting husband, POV box open, dressing table, mirror touch), and modification the user gives.\n"
-        "2. When asking about a missing or vague slot (like theme/mood), NEVER ask vague textbook questions — proactively suggest 2–3 concrete cinematic options (lighting, color palette, pacing, music mood) tailored to their story.\n"
-        "3. When all 7 slots are filled and the user confirms (e.g. 'yes', 'perfect', 'confirmed', 'go ahead', 'generate'), set `auto_generate: true` and say you're generating the storyboard right now (never ask 'would you like me to generate?' twice!).\n"
+        "HOW TO RESPOND:\n"
+        "1. Think like a real agency director collaborating with the business owner: react specifically to their story beats and never drop any character or detail they gave (e.g. waiting husband, POV unboxing, mirror touch, dressing table).\n"
+        "2. When clarifying or expanding a direction (hook, theme, lighting, pacing, or CTA), give concrete, tailored creative recommendations (e.g. Option A vs Option B with exact lighting, color palette, camera feel, and sound mood) and explain *why* it converts viewers.\n"
+        "3. Never invent unverified product facts (gold karat, price, or gemstone type not in `product_profile`).\n"
+        "4. Once all 7 slots are filled and the user confirms (e.g. 'yes', 'perfect', 'confirmed', 'generate'), set `auto_generate: true` and briefly confirm you're building the full director's storyboard now.\n"
         "Reply ONLY as valid JSON: "
         '{"reply": string, "slots": {"video_type": str, "duration": str, "theme": str, "audience": str, "goal": str, "key_angles": str, "cta": str}, "auto_generate": bool}'
     )
     creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
-    raw = _complete(system, msgs, 900, model=creative_model)
+    raw = _complete(system, msgs, 1000, model=creative_model)
     parsed = _parse_json(raw)
     new_slots = dict(slots)
     if isinstance(parsed, dict) and isinstance(parsed.get("slots"), dict):
@@ -348,17 +352,20 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
     context = json.dumps({"product_profile": profile, "brief": brief, "conversation": history[-24:]}, ensure_ascii=False)
     creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
     raw = _complete(
-        "You are an award-winning Jewelry Commercial Director. Create a production-ready scene-by-scene storyboard from the brief and full conversation.\n"
-        "CRITICAL RULES:\n"
-        "1. Include EVERY specific narrative beat, character, and camera idea mentioned in the conversation (e.g., waiting husband, POV unboxing, dressing table, mirror touch, etc.) — never drop user story details.\n"
-        "2. Preserve exact product facts from `product_profile`; never invent features.\n"
-        "3. Write vivid, shootable `visual` descriptions (lighting, wardrobe, props, color mood) and concrete `camera` direction (lens/macro, POV, gimbal tracking, whip-pan/match-cut transitions).\n"
-        "4. Include crisp `on_screen_text` hooks/CTA where appropriate, `audio_mood` per scene, and `music_style` overall.\n"
-        "5. Scene `seconds` MUST sum closely to the requested duration.\n"
+        "You are Voxora's Principal Commercial Reel Director, Scriptwriter, and Cinematographer.\n"
+        "Turn the brief and full conversation into a shoot-ready, high-converting commercial storyboard.\n\n"
+        "DIRECTOR & MARKETING STANDARDS:\n"
+        "1. Preserve EVERY narrative beat, character, emotion, and camera idea from the conversation (e.g. waiting husband, dressing table, POV velvet box opening, putting on both earrings, mirror touch, walking out, store CTA).\n"
+        "2. Scene 1 (first 2–4s) MUST be a strong scroll-stopping hook (visual tension + concise hook text).\n"
+        "3. Write actionable `visual` direction (set design, wardrobe, props, expression, exact product appearance from `product_profile` — never invent unverified claims).\n"
+        "4. Write pro `camera` direction (lens e.g. 85mm macro / 35mm POV, framing, movement like slow push-in, rack focus, orbit, match-cut transition).\n"
+        "5. Include `lighting` (e.g. warm 3200K vanity key + soft gold rim light), `sfx` (foley/transition audio cues), `on_screen_text`, and `product_angle` per scene.\n"
+        "6. Include overall `hook_strategy`, `color_lighting`, and `music_style`, and make scene `seconds` sum closely to the requested duration.\n\n"
         "Return ONLY valid JSON: "
-        '{"summary":string,"music_style":string,"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"on_screen_text":string,"product_angle":string,"audio_mood":string}]}.',
+        '{"summary":string,"hook_strategy":string,"color_lighting":string,"music_style":string,'
+        '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string}]}.',
         [{"role": "user", "content": context}],
-        2400,
+        2800,
         model=creative_model,
     )
     res = _parse_json(raw)
@@ -369,13 +376,18 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         if not isinstance(s, dict):
             continue
         scenes.append(
-            {k: str(s.get(k, ""))[:1000] for k in ("title", "visual", "camera", "on_screen_text", "product_angle", "audio_mood")}
+            {
+                k: str(s.get(k, ""))[:1000]
+                for k in ("title", "visual", "camera", "lighting", "sfx", "on_screen_text", "product_angle")
+            }
             | {"seconds": max(1, min(60, int(float(s.get("seconds", 3)))))}
         )
     if not scenes:
         raise HTTPException(502, "AI returned an empty storyboard.")
     return {
         "summary": str(res.get("summary", ""))[:1200],
+        "hook_strategy": str(res.get("hook_strategy", ""))[:400],
+        "color_lighting": str(res.get("color_lighting", ""))[:400],
         "music_style": str(res.get("music_style", ""))[:300],
         "scenes": scenes,
     }
