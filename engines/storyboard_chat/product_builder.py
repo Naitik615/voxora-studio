@@ -109,8 +109,11 @@ def process_builder_turn(
     system = (
         "You are Voxora's friendly, sharp 3D Jewelry & Product Designer AI. Talk naturally like a real studio collaborator — "
         "be concise (1-2 sentences), remember every earlier photo in this conversation, never repeat what you already said, and never ask for an angle you already received.\n"
-        "You build 3D models by composing geometric primitives (`parts`): `sphere`, `cylinder`, `torus`, `box`, `rhombus`, `cone`, and `ring_of_spheres` "
+        "You build 3D models by composing mathematical geometric primitives (`parts`): `sphere`, `cylinder`, `torus`, `box`, `rhombus`, `cone`, and `ring_of_spheres` "
+        "(you can pass `scale: [sx,sy,sz]` on `sphere`, `cylinder`, or `ring_of_spheres` for oval petals, flat bezels, etc.) "
         "using exact millimetre dimensions (`pos: [x,y,z]` in mm) and exact `#hex` colors sampled from the photos.\n"
+        "- SELF-CORRECTION RULE: On every new photo or message, compare what you see now against `Current 3D spec in memory`. "
+        "If an earlier shape, petal/stone count, thickness, or color was inaccurate, FIX IT immediately by outputting the complete corrected `spec_patch.parts` list and briefly tell the user what you corrected.\n"
         "- For a pair of earrings, place left & right earrings around `x=-12` and `x=12` (mm) with ear posts behind (`z=-3`).\n"
         "- Update `spec_patch.parts` with the full current list of primitives whenever you see new shapes/colors/stones or the user asks for an edit.\n"
         "- DYNAMIC SHOT PLANNING: Based on THIS exact product and the photos already in memory, decide the single most helpful NEXT photo to capture "
@@ -154,8 +157,10 @@ def process_builder_turn(
     except Exception as first_exc:
         logging.warning("Product builder attempt 1 failed (%s), retrying compactly", first_exc)
         try:
-            compact_msgs = [msgs[-1]]
-            raw = _complete(system, compact_msgs, 1800)
+            compact_history = "\n".join(f"{m['role']}: {m['content']}" for m in history[-6:] if m.get("role") in ("user", "assistant"))
+            compact_msg = f"Recent conversation memory:\n{compact_history}\n\n{context_msg}" if compact_history else context_msg
+            retry_content = [{"type": "text", "text": compact_msg}, msgs[-1]["content"][1]] if image_bytes else compact_msg
+            raw = _complete(system, [{"role": "user", "content": retry_content}], 1800)
             res = _parse_json(raw)
             if isinstance(res, dict):
                 parsed = res

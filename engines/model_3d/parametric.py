@@ -222,6 +222,9 @@ def _build_from_parts(parts: list[dict[str, Any]]) -> list[trimesh.Trimesh]:
             r = max(0.0003, min(0.08, float(p.get("radius_mm", 4.0)) / 1000.0))
             h = max(0.0004, min(0.18, float(p.get("height_mm", 2.0)) / 1000.0))
             m = trimesh.creation.cylinder(radius=r, height=h, sections=32)
+            sc = p.get("scale")
+            if isinstance(sc, (list, tuple)) and len(sc) == 3:
+                m.apply_scale([max(0.2, min(4.0, float(v or 1.0))) for v in sc])
             _apply_rot(m, p.get("rot_deg"))
             m.apply_translation([px, py, pz])
             m.visual.material = mat
@@ -257,12 +260,18 @@ def _build_from_parts(parts: list[dict[str, Any]]) -> list[trimesh.Trimesh]:
             orb = max(0.001, min(0.06, float(p.get("orbit_radius_mm", 5.5)) / 1000.0))
             sr = max(0.0004, min(0.015, float(p.get("sphere_radius_mm", 1.3)) / 1000.0))
             plane = str(p.get("plane", "xy")).lower()
+            sc = p.get("scale")
+            sc_vals = [max(0.2, min(4.0, float(v or 1.0))) for v in sc] if isinstance(sc, (list, tuple)) and len(sc) == 3 else None
             for i in range(cnt):
                 ang = (2 * math.pi * i) / cnt
                 dx = math.cos(ang) * orb
                 dy = math.sin(ang) * orb
                 offset = [px + dx, py + dy, pz] if plane == "xy" else [px + dx, py, pz + dy] if plane == "xz" else [px, py + dx, pz + dy]
                 m = trimesh.creation.icosphere(subdivisions=2, radius=sr)
+                if sc_vals:
+                    m.apply_scale(sc_vals)
+                    if plane == "xy":
+                        m.apply_transform(trimesh.transformations.rotation_matrix(ang, [0, 0, 1]))
                 m.apply_translation(offset)
                 m.visual.material = mat
                 meshes.append(m)
