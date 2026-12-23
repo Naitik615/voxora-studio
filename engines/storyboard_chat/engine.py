@@ -304,16 +304,19 @@ def compute_understanding(brief: dict, existing_slots: dict) -> tuple[dict, int]
 def creative_turn(profile: dict, brief: dict, history: list[dict], message: str) -> dict[str, Any]:
     slots, _ = compute_understanding(brief, brief.get("slots") or {})
     context = json.dumps({"product_profile": profile, "brief": brief, "known_slots": slots}, ensure_ascii=False)
-    msgs = [{"role": "user", "content": f"Context: {context}"}] + history[-16:] + [{"role": "user", "content": message}]
+    msgs = [{"role": "user", "content": f"Context: {context}"}] + history[-18:] + [{"role": "user", "content": message}]
     system = (
-        "You are Voxora Creative Director. Track these 7 required direction slots: "
-        "video_type, duration, theme, audience, goal, key_angles, cta. "
+        "You are Voxora's Senior Commercial Film & Jewelry Ad Director. "
+        "Your job is to craft high-converting, emotionally resonant Reels/ads — NOT generic templates.\n"
+        "Track these 7 required direction slots: video_type, duration, theme, audience, goal, key_angles, cta.\n"
+        "RULES:\n"
+        "1. Preserve every specific story beat, character (e.g., waiting husband, POV box open, dressing table, mirror touch), and modification the user gives.\n"
+        "2. When asking about a missing or vague slot (like theme/mood), NEVER ask vague textbook questions — proactively suggest 2–3 concrete cinematic options (lighting, color palette, pacing, music mood) tailored to their story.\n"
+        "3. When all 7 slots are filled and the user confirms (e.g. 'yes', 'perfect', 'confirmed', 'go ahead', 'generate'), set `auto_generate: true` and say you're generating the storyboard right now (never ask 'would you like me to generate?' twice!).\n"
         "Reply ONLY as valid JSON: "
-        '{"reply": string, "slots": {"video_type": str, "duration": str, "theme": str, "audience": str, "goal": str, "key_angles": str, "cta": str}}. '
-        "Preserve already-known slots unless updated by the user. If any slot is empty, ask 1 focused, practical question to clarify it. "
-        "When all 7 slots are filled, confirm you have 100% clarity and invite the user to generate the storyboard."
+        '{"reply": string, "slots": {"video_type": str, "duration": str, "theme": str, "audience": str, "goal": str, "key_angles": str, "cta": str}, "auto_generate": bool}'
     )
-    raw = _complete(system, msgs, 650)
+    raw = _complete(system, msgs, 800)
     parsed = _parse_json(raw)
     new_slots = dict(slots)
     if isinstance(parsed, dict) and isinstance(parsed.get("slots"), dict):
@@ -323,22 +326,31 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
                 new_slots[k] = val[:300]
     filled = sum(1 for k in REQUIRED_SLOTS if str(new_slots.get(k, "")).strip())
     pct = min(100, round(filled / len(REQUIRED_SLOTS) * 100))
+    low = message.lower()
+    user_confirmed = any(w in low for w in ("yes", "confirm", "perfect", "proceed", "generate", "go ahead", "ok", "done"))
+    auto_gen = pct == 100 and (bool(parsed.get("auto_generate")) if isinstance(parsed, dict) else False or user_confirmed)
     return {
         "reply": str(parsed.get("reply", ""))[:1500] if isinstance(parsed, dict) else raw[:1500],
         "slots": new_slots,
         "understanding_pct": pct,
+        "auto_generate": auto_gen,
     }
 
 
 def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[str, Any]:
     context = json.dumps({"product_profile": profile, "brief": brief, "conversation": history[-24:]}, ensure_ascii=False)
     raw = _complete(
-        'Create a specific product advertisement storyboard from the brief and conversation. '
-        'Preserve product facts. Return ONLY valid JSON: '
-        '{"summary":string,"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"on_screen_text":string,"product_angle":string}]}. '
-        "Scene durations must approximately match the requested duration.",
+        "You are an award-winning Jewelry Commercial Director. Create a production-ready scene-by-scene storyboard from the brief and full conversation.\n"
+        "CRITICAL RULES:\n"
+        "1. Include EVERY specific narrative beat, character, and camera idea mentioned in the conversation (e.g., waiting husband, POV unboxing, dressing table, mirror touch, etc.) — never drop user story details.\n"
+        "2. Preserve exact product facts from `product_profile`; never invent features.\n"
+        "3. Write vivid, shootable `visual` descriptions (lighting, wardrobe, props, color mood) and concrete `camera` direction (lens/macro, POV, gimbal tracking, whip-pan/match-cut transitions).\n"
+        "4. Include crisp `on_screen_text` hooks/CTA where appropriate, `audio_mood` per scene, and `music_style` overall.\n"
+        "5. Scene `seconds` MUST sum closely to the requested duration.\n"
+        "Return ONLY valid JSON: "
+        '{"summary":string,"music_style":string,"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"on_screen_text":string,"product_angle":string,"audio_mood":string}]}.',
         [{"role": "user", "content": context}],
-        1500,
+        2200,
     )
     res = _parse_json(raw)
     if not isinstance(res, dict) or not isinstance(res.get("scenes"), list) or not res["scenes"]:
@@ -348,9 +360,13 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         if not isinstance(s, dict):
             continue
         scenes.append(
-            {k: str(s.get(k, ""))[:1000] for k in ("title", "visual", "camera", "on_screen_text", "product_angle")}
+            {k: str(s.get(k, ""))[:1000] for k in ("title", "visual", "camera", "on_screen_text", "product_angle", "audio_mood")}
             | {"seconds": max(1, min(60, int(float(s.get("seconds", 3)))))}
         )
     if not scenes:
         raise HTTPException(502, "AI returned an empty storyboard.")
-    return {"summary": str(res.get("summary", ""))[:1200], "scenes": scenes}
+    return {
+        "summary": str(res.get("summary", ""))[:1200],
+        "music_style": str(res.get("music_style", ""))[:300],
+        "scenes": scenes,
+    }

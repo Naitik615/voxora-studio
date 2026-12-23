@@ -117,8 +117,11 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
-      await api(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg }));
+      const turn = await api<{ auto_generate?: boolean }>(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg }));
       setChatMsg('');
+      if (turn.auto_generate) {
+        await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
+      }
       await loadStudio();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Chat request failed');
@@ -310,14 +313,25 @@ export function StudioView({
             ) : (
               <>
                 <p>{story.storyboard.summary}</p>
+                {(story.storyboard as { music_style?: string }).music_style && (
+                  <small className="hint" style={{ display: 'block', marginBottom: 8 }}>
+                    Music / Sound: {(story.storyboard as { music_style?: string }).music_style}
+                  </small>
+                )}
                 {story.storyboard.scenes.map((s, i) => (
                   <div className="scene" key={i}>
                     <strong>
                       {i + 1}. {s.title} · {s.seconds}s
                     </strong>
                     <p>{s.visual}</p>
+                    {s.on_screen_text && (
+                      <div style={{ fontSize: 12, color: '#92400e', marginBottom: 4 }}>
+                        Text overlay: “{s.on_screen_text}”
+                      </div>
+                    )}
                     <small className="hint">
                       Camera: {s.camera} · Angle: {s.product_angle}
+                      {(s as { audio_mood?: string }).audio_mood ? ` · Audio: ${(s as { audio_mood?: string }).audio_mood}` : ''}
                     </small>
                   </div>
                 ))}
