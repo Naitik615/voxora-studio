@@ -26,12 +26,14 @@ def _hex_to_rgba(hex_color: str, alpha: int = 255) -> list[int]:
     return [r, g, b, alpha]
 
 
-def _metal_material(hex_color: str, metallic: float = 0.88, roughness: float = 0.22) -> PBRMaterial:
-    rgba = _hex_to_rgba(hex_color, 255)
+def _metal_material(hex_color: str, metallic: float = 0.88, roughness: float = 0.22, opacity: float = 1.0) -> PBRMaterial:
+    alpha = max(35, min(255, int(round(opacity * 255))))
+    rgba = _hex_to_rgba(hex_color, alpha)
     return PBRMaterial(
         baseColorFactor=[c / 255.0 for c in rgba],
         metallicFactor=metallic,
         roughnessFactor=roughness,
+        alphaMode="BLEND" if opacity < 0.98 else "OPAQUE",
     )
 
 
@@ -204,7 +206,8 @@ def _build_from_parts(parts: list[dict[str, Any]]) -> list[trimesh.Trimesh]:
         color = str(p.get("color", "#d4af37"))
         metallic = max(0.0, min(1.0, float(p.get("metallic", 0.5))))
         roughness = max(0.05, min(1.0, float(p.get("roughness", 0.25))))
-        mat = _metal_material(color, metallic=metallic, roughness=roughness)
+        opacity = max(0.2, min(1.0, float(p.get("opacity", 1.0))))
+        mat = _metal_material(color, metallic=metallic, roughness=roughness, opacity=opacity)
         pos = p.get("pos") if isinstance(p.get("pos"), (list, tuple)) and len(p.get("pos")) == 3 else [0, 0, 0]
         px, py, pz = [max(-0.15, min(0.15, float(v or 0.0) / 1000.0)) for v in pos]
 

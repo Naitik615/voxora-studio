@@ -80,6 +80,42 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
             merged[txt_key] = patch[txt_key].strip()[:400]
     if isinstance(patch.get("parts"), list) and len(patch["parts"]) > 0:
         merged["parts"] = patch["parts"][:64]
+
+    # Ensure edits to center_stone always reflect in `parts` even if the LLM forgot to update `parts`
+    if isinstance(patch.get("center_stone"), dict) and isinstance(merged.get("parts"), list) and len(merged["parts"]) > 0:
+        cs = merged["center_stone"]
+        if cs.get("present") and not isinstance(patch.get("parts"), list):
+            sz = float(cs.get("size_mm", 5.0))
+            col = str(cs.get("color", "#f59e0b"))
+            shp = str(cs.get("shape", "square"))
+            is_sq = shp in ("square", "rhombus", "emerald")
+            new_type = "box" if shp == "square" else "rhombus" if shp == "rhombus" else "sphere"
+            updated_parts = []
+            replaced = False
+            for p in merged["parts"]:
+                if not isinstance(p, dict):
+                    continue
+                pos = p.get("pos") or [0, 0, 0]
+                # Center gem is near z > 0 and x near -12, 0, or 12
+                is_center = abs(float(pos[1])) < 1.5 and float(pos[2]) > 0.2 and (abs(float(pos[0])) < 2.0 or abs(abs(float(pos[0])) - 12.0) < 3.0)
+                if is_center and p.get("type") in ("sphere", "box", "rhombus", "cylinder"):
+                    np_item = dict(p)
+                    np_item["type"] = new_type
+                    np_item["color"] = col
+                    np_item["metallic"] = 0.08
+                    np_item["roughness"] = 0.08
+                    np_item["opacity"] = 0.72
+                    if is_sq:
+                        np_item["size_mm"] = [sz, sz, max(1.6, sz * 0.45)]
+                    else:
+                        np_item["radius_mm"] = sz * 0.5
+                    updated_parts.append(np_item)
+                    replaced = True
+                else:
+                    updated_parts.append(p)
+            if replaced:
+                merged["parts"] = updated_parts
+
     return merged
 
 
@@ -112,9 +148,11 @@ def process_builder_turn(
         "You build 3D models by composing mathematical geometric primitives (`parts`): `sphere`, `cylinder`, `torus`, `box`, `rhombus`, `cone`, and `ring_of_spheres` "
         "(you can pass `scale: [sx,sy,sz]` on `sphere`, `cylinder`, or `ring_of_spheres` for oval petals, flat bezels, etc.) "
         "using exact millimetre dimensions (`pos: [x,y,z]` in mm) and exact `#hex` colors sampled from the photos.\n"
+        "- AXES & FRAMING: +Z is front (facing camera), -Z is back, X is left/right, Y is up/down. A `cylinder` points along Z by default, so an earring back pin uses `rot_deg: [0,0,0]` at `z: -3.5, radius_mm: 0.45, height_mm: 6.5` (plus a small disc clutch at `z: -4.5`).\n"
+        "- For a pair of earrings, place left & right earrings around `x=-12` and `x=12` (mm), and ALWAYS include their back pins along -Z.\n"
+        "- For transparent gemstones, set `opacity: 0.7`, `metallic: 0.08`, `roughness: 0.08`, and use `box` for square-cut gems or `rhombus` for diamond-rotated square gems.\n"
         "- SELF-CORRECTION RULE: On every new photo or message, compare what you see now against `Current 3D spec in memory`. "
-        "If an earlier shape, petal/stone count, thickness, or color was inaccurate, FIX IT immediately by outputting the complete corrected `spec_patch.parts` list and briefly tell the user what you corrected.\n"
-        "- For a pair of earrings, place left & right earrings around `x=-12` and `x=12` (mm) with ear posts behind (`z=-3`).\n"
+        "If an earlier shape, petal/stone count, thickness, or color was inaccurate — OR if the user corrects a shape/color in text — you MUST output the complete updated `spec_patch.parts` list with that exact change (never say 'I updated it' without updating `spec_patch.parts`!).\n"
         "- Update `spec_patch.parts` with the full current list of primitives whenever you see new shapes/colors/stones or the user asks for an edit.\n"
         "- DYNAMIC SHOT PLANNING: Based on THIS exact product and the photos already in memory, decide the single most helpful NEXT photo to capture "
         "(e.g. for a ring: 'Close-up of the top gem prongs'; for an earring: 'Side view showing the post/hook & thickness'; for a bottle: 'Back label text'; for a hair clip: 'Underneath clasp mechanism'). "
@@ -124,7 +162,7 @@ def process_builder_turn(
         '{"reply": string, "spec_patch": {"category": "ring|earring|pendant|hoop|bangle|bottle|box", "metal_color": "#hex", '
         '"center_stone": {"present": bool, "shape": "round|cushion|oval|emerald|square", "color": "#hex", "size_mm": number}, '
         '"halo_count": int, "halo_color": "#hex", "materials_summary": string, '
-        '"parts": [{"type": "sphere|cylinder|torus|box|rhombus|cone|ring_of_spheres", "pos": [x,y,z], "radius_mm": num, "height_mm": num, "size_mm": [w,h,d], "major_radius_mm": num, "minor_radius_mm": num, "orbit_radius_mm": num, "sphere_radius_mm": num, "count": int, "plane": "xy|xz|yz", "rot_deg": [rx,ry,rz], "color": "#hex", "metallic": 0-1, "roughness": 0-1}]}, '
+        '"parts": [{"type": "sphere|cylinder|torus|box|rhombus|cone|ring_of_spheres", "pos": [x,y,z], "radius_mm": num, "height_mm": num, "size_mm": [w,h,d], "scale": [sx,sy,sz], "major_radius_mm": num, "minor_radius_mm": num, "orbit_radius_mm": num, "sphere_radius_mm": num, "count": int, "plane": "xy|xz|yz", "rot_deg": [rx,ry,rz], "color": "#hex", "metallic": 0-1, "roughness": 0-1, "opacity": 0.2-1.0}]}, '
         '"requested_shot": string, "progress_pct": int, "ready_to_confirm": bool}'
     )
 
