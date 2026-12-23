@@ -210,7 +210,7 @@ def _build_from_parts(parts: list[dict[str, Any]]) -> list[trimesh.Trimesh]:
 
         if kind == "sphere":
             r = max(0.0004, min(0.08, float(p.get("radius_mm", 3.0)) / 1000.0))
-            m = trimesh.creation.icosphere(subdivisions=2, radius=r)
+            m = trimesh.creation.icosphere(subdivisions=3, radius=r)
             sc = p.get("scale")
             if isinstance(sc, (list, tuple)) and len(sc) == 3:
                 m.apply_scale([max(0.2, min(4.0, float(v or 1.0))) for v in sc])
@@ -262,7 +262,7 @@ def _build_from_parts(parts: list[dict[str, Any]]) -> list[trimesh.Trimesh]:
                 dx = math.cos(ang) * orb
                 dy = math.sin(ang) * orb
                 offset = [px + dx, py + dy, pz] if plane == "xy" else [px + dx, py, pz + dy] if plane == "xz" else [px, py + dx, pz + dy]
-                m = trimesh.creation.icosphere(subdivisions=1, radius=sr)
+                m = trimesh.creation.icosphere(subdivisions=2, radius=sr)
                 m.apply_translation(offset)
                 m.visual.material = mat
                 meshes.append(m)

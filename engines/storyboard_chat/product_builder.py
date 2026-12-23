@@ -147,12 +147,21 @@ def process_builder_turn(
 
     parsed: dict[str, Any] = {}
     try:
-        raw = _complete(system, msgs, 1600)
+        raw = _complete(system, msgs, 1800)
         res = _parse_json(raw)
         if isinstance(res, dict):
             parsed = res
-    except Exception as exc:
-        logging.warning("Product builder AI fallback triggered: %s", exc)
+    except Exception as first_exc:
+        logging.warning("Product builder attempt 1 failed (%s), retrying compactly", first_exc)
+        try:
+            compact_msgs = [msgs[-1]]
+            raw = _complete(system, compact_msgs, 1800)
+            res = _parse_json(raw)
+            if isinstance(res, dict):
+                parsed = res
+        except Exception as exc:
+            logging.warning("Product builder AI fallback triggered: %s", exc)
+    if not parsed:
         if image_bytes is not None:
             default_next = (
                 "Side view showing thickness and back setting"
