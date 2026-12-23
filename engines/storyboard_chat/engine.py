@@ -14,32 +14,38 @@ from gateway.core.config import setting
 REQUIRED_SLOTS = ("video_type", "duration", "theme", "audience", "goal", "key_angles", "cta")
 
 
-def _complete(system: str, messages: list[dict], max_tokens: int = 1000) -> str:
+def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None) -> str:
     key = setting("VELONA_API_KEY")
     if not key:
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
-    req = {
-        "model": setting("VELONA_MODEL", "google/gemini-2.5-flash-lite"),
-        "messages": [{"role": "system", "content": system}] + messages,
-        "temperature": 0.45,
-        "max_tokens": max_tokens,
-    }
-    try:
-        with httpx.Client(timeout=85) as client:
-            r = client.post(
-                "https://velona.in/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json=req,
-            )
-            r.raise_for_status()
-            content = r.json()["choices"][0]["message"]["content"]
-            if isinstance(content, list):
-                content = "".join(part.get("text", "") for part in content)
-            if not content:
-                raise ValueError("Empty AI response")
-            return content.strip()
-    except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-        raise HTTPException(502, "Velona could not complete this request. Please retry.") from exc
+    chosen = model or setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
+    fallback = setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
+    for candidate in ([chosen, fallback] if chosen != fallback else [chosen]):
+        req = {
+            "model": candidate,
+            "messages": [{"role": "system", "content": system}] + messages,
+            "temperature": 0.55,
+            "max_tokens": max_tokens,
+        }
+        try:
+            with httpx.Client(timeout=85) as client:
+                r = client.post(
+                    "https://velona.in/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json=req,
+                )
+                r.raise_for_status()
+                content = r.json()["choices"][0]["message"]["content"]
+                if isinstance(content, list):
+                    content = "".join(part.get("text", "") for part in content)
+                if not content:
+                    raise ValueError("Empty AI response")
+                return content.strip()
+        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            if candidate != fallback:
+                continue
+            raise HTTPException(502, "Velona could not complete this request. Please retry.") from exc
+    raise HTTPException(502, "Velona could not complete this request. Please retry.")
 
 
 def _parse_json(text: str) -> Any:
@@ -316,7 +322,8 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
         "Reply ONLY as valid JSON: "
         '{"reply": string, "slots": {"video_type": str, "duration": str, "theme": str, "audience": str, "goal": str, "key_angles": str, "cta": str}, "auto_generate": bool}'
     )
-    raw = _complete(system, msgs, 800)
+    creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
+    raw = _complete(system, msgs, 900, model=creative_model)
     parsed = _parse_json(raw)
     new_slots = dict(slots)
     if isinstance(parsed, dict) and isinstance(parsed.get("slots"), dict):
@@ -339,6 +346,7 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
 
 def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[str, Any]:
     context = json.dumps({"product_profile": profile, "brief": brief, "conversation": history[-24:]}, ensure_ascii=False)
+    creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
     raw = _complete(
         "You are an award-winning Jewelry Commercial Director. Create a production-ready scene-by-scene storyboard from the brief and full conversation.\n"
         "CRITICAL RULES:\n"
@@ -350,7 +358,8 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         "Return ONLY valid JSON: "
         '{"summary":string,"music_style":string,"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"on_screen_text":string,"product_angle":string,"audio_mood":string}]}.',
         [{"role": "user", "content": context}],
-        2200,
+        2400,
+        model=creative_model,
     )
     res = _parse_json(raw)
     if not isinstance(res, dict) or not isinstance(res.get("scenes"), list) or not res["scenes"]:
