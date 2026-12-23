@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, apiUrl, jsonReq } from '../api';
-import type { JobStatus, Me, Order, Product, Project, StoryState } from '../types';
-import { ModelViewer } from './ModelViewer';
+import type { JobStatus, Me, Order, Photo, Product, Project, StoryState } from '../types';
 
 export function StudioView({
   me,
@@ -18,6 +17,7 @@ export function StudioView({
 }) {
   const [selectedProd, setSelectedProd] = useState(project.product_id || '');
   const [verified, setVerified] = useState(project.product_verified);
+  const [prodPhotos, setProdPhotos] = useState<Photo[]>([]);
   const [story, setStory] = useState<StoryState | null>(null);
   const [videoType, setVideoType] = useState('');
   const [duration, setDuration] = useState(15);
@@ -48,6 +48,15 @@ export function StudioView({
       setPixelJob(px);
     }
   }
+
+  useEffect(() => {
+    const pid = selectedProd || project.product_id;
+    if (!pid) {
+      setProdPhotos([]);
+      return;
+    }
+    api<Photo[]>(`/products/${pid}/photos`).then(setProdPhotos).catch(() => setProdPhotos([]));
+  }, [selectedProd, project.product_id]);
 
   useEffect(() => {
     loadStudio();
@@ -207,22 +216,35 @@ export function StudioView({
       <button className="text-btn" onClick={onBack}>
         ← Back to Projects
       </button>
-      <div className="card">
-        <h2>{project.name} — Product Verification</h2>
-        <div className="controls">
-          <select value={selectedProd} onChange={(e) => setSelectedProd(e.target.value)} style={{ flex: 1 }}>
-            <option value="">Select a saved product...</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} {p.confirmed ? '(Confirmed)' : ''}
-              </option>
-            ))}
-          </select>
-          <button className="primary" disabled={busy || !selectedProd} onClick={importAndVerify}>
-            {verified ? 'Re-verify Product' : 'Verify Product & Unlock Studio'}
-          </button>
+      <div className="card" style={{ padding: 16 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <h2 style={{ margin: 0 }}>{project.name}</h2>
+          <div className="controls" style={{ margin: 0, flex: 1, minWidth: 260, justifyContent: 'flex-end' }}>
+            <select value={selectedProd} onChange={(e) => setSelectedProd(e.target.value)} style={{ flex: 1, maxWidth: 320 }}>
+              <option value="">Select a saved product...</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.photo_count} photos)
+                </option>
+              ))}
+            </select>
+            <button className="primary" disabled={busy || !selectedProd} onClick={importAndVerify}>
+              {verified ? 'Switch Product' : 'Open Storyboard Studio'}
+            </button>
+          </div>
         </div>
-        {activeProdId && <ModelViewer productId={activeProdId} dots />}
+        {prodPhotos.length > 0 && (
+          <div style={{ display: 'flex', gap: 8, overflowX: 'auto', marginTop: 12, paddingBottom: 4 }}>
+            {prodPhotos.slice(0, 8).map((ph) => (
+              <img
+                key={ph.id}
+                src={apiUrl(`/products/${activeProdId}/photos/${ph.id}`)}
+                alt={ph.angle}
+                style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid #e2e8f0', flexShrink: 0 }}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       {verified && story && (

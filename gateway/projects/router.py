@@ -68,11 +68,13 @@ def create_project(body: ProjectIn, uid: UUID = Depends(current_user)):
         ).fetchone():
             raise HTTPException(404, "Product not found.")
         pid = uuid4()
+        verified = body.product_id is not None
+        status = "product_verified" if verified else "draft"
         c.execute(
-            "INSERT INTO voxora_v2.projects (id, user_id, name, product_id) VALUES (%s, %s, %s, %s)",
-            (pid, uid, body.name.strip(), body.product_id),
+            "INSERT INTO voxora_v2.projects (id, user_id, name, product_id, product_verified, status) VALUES (%s, %s, %s, %s, %s, %s)",
+            (pid, uid, body.name.strip(), body.product_id, verified, status),
         )
-    return {"id": str(pid), "status": "draft", "product_verified": False}
+    return {"id": str(pid), "status": status, "product_verified": verified}
 
 
 @router.put("/projects/{pid}/product")
