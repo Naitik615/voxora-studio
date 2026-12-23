@@ -52,17 +52,14 @@ def _parse_json(text: str) -> Any:
     raw = text.strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        start = raw.find("{")
-        end = raw.rfind("}")
-        if start != -1 and end > start:
-            try:
-                return json.loads(raw[start : end + 1])
-            except json.JSONDecodeError:
-                pass
-        raise HTTPException(502, "AI returned an incomplete JSON result. Please retry.")
+    for candidate in (raw, raw[raw.find("{") : raw.rfind("}") + 1] if "{" in raw and "}" in raw else ""):
+        if not candidate:
+            continue
+        try:
+            return json.loads(candidate, strict=False)
+        except json.JSONDecodeError:
+            pass
+    raise HTTPException(502, "AI returned an incomplete JSON result. Please retry.")
 
 
 def analyze_product_photos(name: str, description: str, photos: list[Path]) -> dict[str, str]:
@@ -327,8 +324,13 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
         '{"reply": string, "slots": {"video_type": str, "duration": str, "theme": str, "audience": str, "goal": str, "key_angles": str, "cta": str}, "auto_generate": bool}'
     )
     creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
-    raw = _complete(system, msgs, 1000, model=creative_model)
-    parsed = _parse_json(raw)
+    raw = _complete(system, msgs, 2200, model=creative_model)
+    try:
+        parsed = _parse_json(raw)
+    except HTTPException:
+        # Retry once with compact context if the response was truncated
+        raw = _complete(system, [msgs[0], msgs[-1]], 2200, model=creative_model)
+        parsed = _parse_json(raw)
     new_slots = dict(slots)
     if isinstance(parsed, dict) and isinstance(parsed.get("slots"), dict):
         for k in REQUIRED_SLOTS:
@@ -337,11 +339,11 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
                 new_slots[k] = val[:300]
     filled = sum(1 for k in REQUIRED_SLOTS if str(new_slots.get(k, "")).strip())
     pct = min(100, round(filled / len(REQUIRED_SLOTS) * 100))
-    low = message.lower()
-    user_confirmed = any(w in low for w in ("yes", "confirm", "perfect", "proceed", "generate", "go ahead", "ok", "done"))
-    auto_gen = pct == 100 and (bool(parsed.get("auto_generate")) if isinstance(parsed, dict) else False or user_confirmed)
+    low = message.lower().strip()
+    user_confirmed = "?" not in low and any(w in low for w in ("yes", "confirm", "perfect", "proceed", "generate", "go ahead"))
+    auto_gen = pct == 100 and ((bool(parsed.get("auto_generate")) if isinstance(parsed, dict) else False) or user_confirmed)
     return {
-        "reply": str(parsed.get("reply", ""))[:1500] if isinstance(parsed, dict) else raw[:1500],
+        "reply": str(parsed.get("reply", ""))[:4000] if isinstance(parsed, dict) else raw[:4000],
         "slots": new_slots,
         "understanding_pct": pct,
         "auto_generate": auto_gen,
@@ -365,7 +367,7 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         '{"summary":string,"hook_strategy":string,"color_lighting":string,"music_style":string,'
         '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string}]}.',
         [{"role": "user", "content": context}],
-        2800,
+        3200,
         model=creative_model,
     )
     res = _parse_json(raw)
