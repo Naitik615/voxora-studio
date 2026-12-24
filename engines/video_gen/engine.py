@@ -1,4 +1,4 @@
-"""Engine 4: Video Generation Package Adapter (GPU/Colab + Local Fallback + Low-Level Watermark)."""
+"""Engine 4: Video Generation Package Adapter (GridShare Serverless / GPU + Commercial Composer + Watermark)."""
 from __future__ import annotations
 
 import base64
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from gateway.core.config import setting, test_mode
 
@@ -20,10 +20,11 @@ def _burn_watermark(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         badge = Path(tmp) / "watermark.png"
-        img = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        img = Image.new("RGBA", (720, 1280), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((85, 315, 635, 405), radius=14, fill=(0, 0, 0, 155))
-        d.text((155, 348), "VOXORA  •  UNPAID PREVIEW", fill=(255, 255, 255, 240))
+        d.rounded_rectangle((90, 595, 630, 685), radius=14, fill=(0, 0, 0, 155))
+        font = ImageFont.load_default()
+        d.text((220, 632), "VOXORA  •  UNPAID PREVIEW", fill=(255, 255, 255, 240), font=font)
         img.save(badge)
 
         tmp_out = target.with_suffix(".tmp.mp4")
@@ -32,9 +33,9 @@ def _burn_watermark(source: Path, target: Path) -> None:
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-i", str(source), "-i", str(badge),
                 "-filter_complex",
-                "[0:v]scale=720:720:force_original_aspect_ratio=decrease,pad=720:720:(ow-iw)/2:(oh-ih)/2[base];"
+                "[0:v]scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2[base];"
                 "[base][1:v]overlay=0:0:format=auto,format=yuv420p[out]",
-                "-map", "[out]", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-c:a", "aac",
+                "-map", "[out]", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac",
                 str(tmp_out),
             ],
             check=True,
@@ -53,12 +54,12 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
         raise RuntimeError("GPU_URL must use HTTPS.")
 
     encoded_photos = []
-    for item in package["photos"][:8]:
+    for item in package["photos"][:12]:
         with Image.open(item["path"]) as src:
             im = ImageOps.exif_transpose(src).convert("RGB")
             im.thumbnail((1600, 1600))
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=84)
+            im.save(buf, format="JPEG", quality=86)
         encoded_photos.append(
             {
                 "angle": item.get("angle", "front"),
@@ -71,7 +72,7 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
     if package.get("model_glb_path") and Path(package["model_glb_path"]).is_file():
         glb_b64 = base64.b64encode(Path(package["model_glb_path"]).read_bytes()).decode("ascii")
 
-    payload = {
+    core_payload = {
         "project_id": package["project_id"],
         "product": package["product"],
         "storyboard": package["storyboard"],
@@ -79,10 +80,14 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
         "model_glb_base64": glb_b64,
         "output": "mp4",
     }
+    # Wrap in {"input": ...} for GridShare Serverless invoke endpoints, or send flat for direct workers
+    payload = {"input": core_payload} if "gridshare" in url.lower() else core_payload
+
     with httpx.Client(timeout=600) as client:
         r = client.post(url, headers={"Authorization": f"Bearer {token}"}, json=payload)
         r.raise_for_status()
-        result = r.json()
+        body = r.json()
+        result = body.get("output") if isinstance(body.get("output"), dict) else body
         encoded = result.get("video_base64")
     if not isinstance(encoded, str):
         raise RuntimeError("GPU worker did not return video_base64.")
@@ -95,10 +100,32 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
         timeout=30,
         capture_output=True,
     )
-    return {"kind": result.get("renderer") or "remote_video", "ai_generation": result.get("ai_generation") is True, "bytes": len(data)}
+    return {
+        "kind": result.get("renderer") or "remote_video",
+        "ai_generation": result.get("ai_generation") is True,
+        "bytes": len(data),
+    }
+
+
+def _draw_scene_overlay(overlay_path: Path, text: str, w: int, h: int) -> None:
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    clean = text.strip().strip("'\"")[:72]
+    if clean and clean.lower() not in ("none", "n/a", "null", "-"):
+        draw = ImageDraw.Draw(img)
+        font = ImageFont.load_default()
+        bbox = draw.textbbox((0, 0), clean, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        bx0 = max(36, (w - tw) // 2 - 28)
+        by0 = int(h * 0.79) - 16
+        bx1 = min(w - 36, (w + tw) // 2 + 28)
+        by1 = by0 + th + 32
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=16, fill=(19, 27, 46, 185))
+        draw.text(((w - tw) // 2, by0 + 16), clean, fill=(255, 248, 235, 255), font=font)
+    img.save(overlay_path)
 
 
 def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]:
+    """Render a 9:16 vertical commercial reel from real product photos, text overlays, and subtle ambient audio."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("FFmpeg is not installed.")
     scenes = (package.get("storyboard") or {}).get("scenes") or []
@@ -106,25 +133,40 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
     if not scenes or not photos:
         raise ValueError("Storyboard and photos are required.")
 
+    w, h = 720, 1280
     clean_target.parent.mkdir(parents=True, exist_ok=True)
     work = clean_target.parent / "vid-work"
     work.mkdir(exist_ok=True)
     clips: list[Path] = []
+    total_secs = 0
     try:
         for i, scene in enumerate(scenes):
             secs = max(1, min(30, int(float(scene.get("seconds", 3)))))
+            total_secs += secs
             frames = secs * 24
             src = photos[i % len(photos)]
+            prep = work / f"src-{i:02d}.jpg"
+            with Image.open(src) as im:
+                ImageOps.exif_transpose(im).convert("RGB").save(prep, format="JPEG", quality=92)
+
+            overlay = work / f"txt-{i:02d}.png"
+            _draw_scene_overlay(overlay, str(scene.get("on_screen_text") or ""), w, h)
+
             clip = work / f"scene-{i:02d}.mp4"
+            # Alternate subtle zoom-in and gentle pan across scenes for dynamic reel pacing
+            zoom_expr = "min(zoom+0.0015,1.16)" if i % 2 == 0 else "if(eq(on,1),1.14,max(1.0,zoom-0.0012))"
             vf = (
-                f"scale=800:800:force_original_aspect_ratio=increase,crop=800:800,"
-                f"zoompan=z='min(zoom+0.0015,1.16)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=720x720:fps=24,format=yuv420p"
+                f"[0:v]scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+                f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=24,"
+                f"eq=contrast=1.05:saturation=1.10[bg];"
+                f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[out]"
             )
             subprocess.run(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-loop", "1", "-i", str(src), "-vf", vf,
-                    "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+                    "-loop", "1", "-i", str(prep), "-i", str(overlay),
+                    "-filter_complex", vf, "-map", "[out]",
+                    "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
                     str(clip),
                 ],
                 check=True,
@@ -135,9 +177,25 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
 
         listing = work / "clips.txt"
         listing.write_text("".join(f"file '{c}'\n" for c in clips))
+        silent_out = work / "silent.mp4"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(silent_out)],
+            check=True,
+            timeout=90,
+            capture_output=True,
+        )
+
+        # Add subtle warm ambient pad so output has a clean AAC audio track
         tmp_out = clean_target.with_suffix(".tmp.mp4")
         subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(tmp_out)],
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(silent_out),
+                "-f", "lavfi", "-t", str(total_secs), "-i", "sine=frequency=220:sample_rate=44100",
+                "-filter_complex", f"[1:a]volume=0.04,afade=t=in:st=0:d=1,afade=t=out:st={max(0, total_secs - 1)}:d=1[aud]",
+                "-map", "0:v", "-map", "[aud]", "-c:v", "copy", "-c:a", "aac", "-shortest",
+                str(tmp_out),
+            ],
             check=True,
             timeout=90,
             capture_output=True,
@@ -145,7 +203,8 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
         tmp_out.replace(clean_target)
         return {
             "kind": "local_photo_motion",
-            "seconds": sum(max(1, min(30, int(float(s.get("seconds", 3))))) for s in scenes),
+            "ai_generation": False,
+            "seconds": total_secs,
             "bytes": clean_target.stat().st_size,
         }
     finally:

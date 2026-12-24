@@ -1,11 +1,34 @@
-"""Engine 3: Deterministic Pixel-Style Storyboard Preview (B&W for standard, Colored for premium)."""
+"""Engine 3: Low-Res Storyboard Composition Preview (B&W for standard, Warm Color for premium)."""
 from __future__ import annotations
 
 import shutil
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+
+def _draw_hud_overlay(overlay_path: Path, scene: dict, idx: int, secs: int, color_mode: str, w: int, h: int) -> None:
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.load_default()
+
+    # Top scene tag
+    draw.rounded_rectangle((16, 16, w - 16, 70), radius=10, fill=(15, 23, 42, 185))
+    title = f"{idx + 1}. {str(scene.get('title', 'Scene'))[:32]} ({secs}s)"
+    cam = f"CAM: {str(scene.get('camera', ''))[:38]}"
+    accent = (245, 158, 11, 255) if color_mode == "color" else (226, 232, 240, 255)
+    draw.text((28, 26), title, fill=accent, font=font)
+    draw.text((28, 46), cam, fill=(203, 213, 225, 255), font=font)
+
+    # Bottom on-screen text / preview badge
+    overlay = str(scene.get("on_screen_text") or "").strip().strip("'\"")
+    if overlay.lower() in ("none", "n/a", "null", "-"):
+        overlay = ""
+    draw.rounded_rectangle((16, h - 86, w - 16, h - 18), radius=10, fill=(15, 23, 42, 195))
+    draw.text((28, h - 72), overlay[:44] if overlay else "[Storyboard Preview]", fill=(255, 255, 255, 255), font=font)
+    draw.text((28, h - 46), "VOXORA LOW-RES PREVIEW", fill=(148, 163, 184, 255), font=font)
+    img.save(overlay_path)
 
 
 def render_pixel_preview(
@@ -16,10 +39,11 @@ def render_pixel_preview(
 ) -> dict:
     scenes = storyboard.get("scenes") or []
     if not scenes or not photos:
-        raise ValueError("Storyboard and product photos are required for pixel preview.")
+        raise ValueError("Storyboard and product photos are required for preview.")
     if not shutil.which("ffmpeg"):
         raise RuntimeError("FFmpeg is not installed.")
 
+    w, h = 450, 800
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     work = target.parent / f"px-work-{target.stem}"
@@ -29,38 +53,29 @@ def render_pixel_preview(
     try:
         for i, scene in enumerate(scenes):
             secs = max(1, min(30, int(float(scene.get("seconds", 3)))))
-            frames = secs * 12
+            frames = secs * 16
             src = Path(photos[i % len(photos)]).resolve()
-
-            # Create crisp pixel-art frame (downscale to 48x48, upscale nearest-neighbor) + HUD text
+            prep = work / f"src-{i:02d}.jpg"
             with Image.open(src) as im:
-                im = im.convert("RGB")
-                small = im.resize((48, 48), Image.Resampling.BILINEAR)
+                im = ImageOps.exif_transpose(im).convert("RGB")
                 if color_mode == "bw":
-                    small = small.convert("L").convert("RGB")
-                pixel_img = small.resize((480, 480), Image.Resampling.NEAREST)
+                    im = im.convert("L").convert("RGB")
+                im.save(prep, format="JPEG", quality=88)
 
-            canvas = Image.new("RGB", (640, 480), (18, 17, 26) if color_mode == "color" else (16, 16, 16))
-            canvas.paste(pixel_img, (80, 0))
-            draw = ImageDraw.Draw(canvas)
-            draw.rectangle((0, 0, 640, 52), fill=(15, 14, 22))
-            draw.rectangle((0, 420, 640, 480), fill=(15, 14, 22))
-            title = f"{i+1}. {str(scene.get('title', 'Scene'))[:38]} ({secs}s)"
-            cam = f"CAM: {str(scene.get('camera', ''))[:44]}"
-            text = str(scene.get("on_screen_text", ""))[:50]
-            accent = (146, 118, 255) if color_mode == "color" else (225, 225, 225)
-            draw.text((16, 10), title, fill=accent)
-            draw.text((16, 30), cam, fill=(185, 182, 200))
-            draw.text((16, 442), text or "[Pixel Storyboard Preview]", fill=(255, 255, 255))
+            hud = work / f"hud-{i:02d}.png"
+            _draw_hud_overlay(hud, scene, i, secs, color_mode, w, h)
 
-            frame_path = work / f"frame-{i:02d}.png"
-            canvas.save(frame_path)
             clip_path = work / f"clip-{i:02d}.mp4"
-            vf = f"zoompan=z='min(zoom+0.002,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=640x480:fps=12,format=yuv420p"
+            vf = (
+                f"[0:v]scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+                f"zoompan=z='min(zoom+0.002,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=16[bg];"
+                f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[out]"
+            )
             subprocess.run(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-loop", "1", "-i", str(frame_path), "-vf", vf,
+                    "-loop", "1", "-i", str(prep), "-i", str(hud),
+                    "-filter_complex", vf, "-map", "[out]",
                     "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                     str(clip_path),
                 ],
