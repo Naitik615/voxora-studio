@@ -359,10 +359,10 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         "DIRECTOR & MARKETING STANDARDS:\n"
         "1. Preserve EVERY narrative beat, character, emotion, and camera idea from the conversation (e.g. waiting husband, dressing table, POV velvet box opening, putting on both earrings, mirror touch, walking out, store CTA).\n"
         "2. Scene 1 (first 2–4s) MUST be a strong scroll-stopping hook (visual tension + concise hook text).\n"
-        "3. Write actionable `visual` direction (set design, wardrobe, props, expression, exact product appearance from `product_profile` — never invent unverified claims).\n"
+        "3. Write actionable `visual` direction (set design, wardrobe, props, expression, exact product appearance from `product_profile` — NEVER guess or add unverified materials like 'diamonds', 'CZ', or '24K' unless explicitly stated in `product_profile`).\n"
         "4. Write pro `camera` direction (lens e.g. 85mm macro / 35mm POV, framing, movement like slow push-in, rack focus, orbit, match-cut transition).\n"
-        "5. Include `lighting` (e.g. warm 3200K vanity key + soft gold rim light), `sfx` (foley/transition audio cues), `on_screen_text`, and `product_angle` per scene.\n"
-        "6. Include overall `hook_strategy`, `color_lighting`, and `music_style`, and make scene `seconds` sum closely to the requested duration.\n\n"
+        "5. Include `lighting` (e.g. warm 3200K vanity key + soft gold rim light), `sfx` (foley/transition audio cues), `on_screen_text` (use \"\" if no text is needed — never write 'None'), and `product_angle` per scene.\n"
+        "6. Include overall `hook_strategy`, `color_lighting`, and `music_style`. Scene `seconds` MUST sum EXACTLY to the requested duration.\n\n"
         "Return ONLY valid JSON: "
         '{"summary":string,"hook_strategy":string,"color_lighting":string,"music_style":string,'
         '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string}]}.',
@@ -377,15 +377,33 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
     for s in res["scenes"][:12]:
         if not isinstance(s, dict):
             continue
-        scenes.append(
-            {
-                k: str(s.get(k, ""))[:1000]
-                for k in ("title", "visual", "camera", "lighting", "sfx", "on_screen_text", "product_angle")
-            }
-            | {"seconds": max(1, min(60, int(float(s.get("seconds", 3)))))}
-        )
+        item = {
+            k: str(s.get(k, "")).strip()[:1000]
+            for k in ("title", "visual", "camera", "lighting", "sfx", "on_screen_text", "product_angle")
+        }
+        if item["on_screen_text"].lower() in ("none", "n/a", "null", "-"):
+            item["on_screen_text"] = ""
+        item["seconds"] = max(1, min(60, int(float(s.get("seconds", 3)))))
+        scenes.append(item)
     if not scenes:
         raise HTTPException(502, "AI returned an empty storyboard.")
+
+    # Align total duration to requested duration (from slots or brief)
+    target_secs = int(brief.get("duration_seconds") or 15)
+    slot_dur = str((brief.get("slots") or {}).get("duration") or "")
+    digits = "".join(ch for ch in slot_dur if ch.isdigit())
+    if digits:
+        target_secs = max(5, min(180, int(digits)))
+    diff = target_secs - sum(s["seconds"] for s in scenes)
+    idx = 0
+    while diff != 0 and scenes:
+        step = 1 if diff > 0 else -1
+        if scenes[idx % len(scenes)]["seconds"] + step >= 1:
+            scenes[idx % len(scenes)]["seconds"] += step
+            diff -= step
+        idx += 1
+        if idx > 120:
+            break
     return {
         "summary": str(res.get("summary", ""))[:1200],
         "hook_strategy": str(res.get("hook_strategy", ""))[:400],

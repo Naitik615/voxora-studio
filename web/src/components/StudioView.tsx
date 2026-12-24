@@ -343,7 +343,7 @@ export function StudioView({
                         <span className="tier-pill">{s.seconds}s</span>
                       </div>
                       <p style={{ marginBottom: 8, color: 'var(--navy)' }}>{s.visual}</p>
-                      {s.on_screen_text && (
+                      {s.on_screen_text && !['none', 'n/a', 'null', '-'].includes(s.on_screen_text.trim().toLowerCase()) && (
                         <div style={{ fontSize: 12, color: '#92400e', marginBottom: 4 }}>
                           Text overlay: “{s.on_screen_text}”
                         </div>
