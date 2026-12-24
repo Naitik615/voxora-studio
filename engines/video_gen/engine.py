@@ -50,8 +50,8 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
     token = setting("GPU_TOKEN")
     if not url or not token:
         raise RuntimeError("GPU_URL and GPU_TOKEN must be configured for GPU rendering.")
-    if not url.startswith("https://") and not (test_mode() and url.startswith("http://127.0.0.1:")):
-        raise RuntimeError("GPU_URL must use HTTPS.")
+    if not url.startswith("https://") and not url.startswith("http://127.0.0.1:"):
+        raise RuntimeError("GPU_URL must use HTTPS (or 127.0.0.1 SSH tunnel).")
 
     encoded_photos = []
     for item in package["photos"][:12]:
