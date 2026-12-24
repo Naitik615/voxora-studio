@@ -262,29 +262,33 @@ export function StudioView({
               <div className="progress-bar" style={{ width: `${story.brief.understanding_pct}%` }} />
             </div>
 
-            <label>
-              Video Type
-              <input value={videoType} onChange={(e) => setVideoType(e.target.value)} placeholder="Instagram reel, studio shoot..." />
-            </label>
-            <label>
-              Duration (seconds)
-              <input type="number" min={5} max={180} value={duration} onChange={(e) => setDuration(Number(e.target.value))} />
-            </label>
-            <label>
-              Theme
-              <input value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Luxury, energetic, minimal..." />
-            </label>
-            <label>
-              Target Audience
-              <input value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Skincare buyers, athletes..." />
-            </label>
+            <div className="form-2col" style={{ marginBottom: 12 }}>
+              <label>
+                Video Type
+                <input value={videoType} onChange={(e) => setVideoType(e.target.value)} placeholder="Instagram reel, studio shoot..." />
+              </label>
+              <label>
+                Duration (seconds)
+                <input type="number" min={5} max={180} value={duration} onChange={(e) => setDuration(Number(e.target.value))} />
+              </label>
+              <label>
+                Theme
+                <input value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Luxury, energetic, minimal..." />
+              </label>
+              <label>
+                Target Audience
+                <input value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Festive shoppers, brides..." />
+              </label>
+            </div>
             <label>
               Goal
-              <textarea value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should viewers feel or do?" />
+              <textarea style={{ minHeight: 68 }} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should viewers feel or do?" />
             </label>
-            <button className="secondary" disabled={busy} onClick={saveBrief}>
-              Save Brief
-            </button>
+            <div className="controls" style={{ marginTop: 4 }}>
+              <button className="secondary" disabled={busy} onClick={saveBrief}>
+                Save Brief
+              </button>
+            </div>
 
             <h3 style={{ marginTop: 18 }}>Creative Director Chat</h3>
             <div className="messages">
@@ -332,10 +336,13 @@ export function StudioView({
                   const ext = s as { lighting?: string; sfx?: string; audio_mood?: string };
                   return (
                     <div className="scene" key={i}>
-                      <strong>
-                        {i + 1}. {s.title} · {s.seconds}s
-                      </strong>
-                      <p>{s.visual}</p>
+                      <div className="scene-head">
+                        <strong>
+                          {i + 1}. {s.title}
+                        </strong>
+                        <span className="tier-pill">{s.seconds}s</span>
+                      </div>
+                      <p style={{ marginBottom: 8, color: 'var(--navy)' }}>{s.visual}</p>
                       {s.on_screen_text && (
                         <div style={{ fontSize: 12, color: '#92400e', marginBottom: 4 }}>
                           Text overlay: “{s.on_screen_text}”
