@@ -284,6 +284,7 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
             raise HTTPException(409, "Generate a storyboard first.")
         prod_name = ""
         photo_ids: list[str] = []
+        has_model = False
         if proj[2]:
             pr = c.execute("SELECT name FROM voxora_v2.products WHERE id=%s", (proj[2],)).fetchone()
             prod_name = pr[0] if pr else ""
@@ -294,10 +295,12 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
                     (proj[2],),
                 ).fetchall()
             ]
+            has_model = c.execute("SELECT 1 FROM voxora_v2.product_models WHERE product_id=%s", (proj[2],)).fetchone() is not None
     frames = build_2d_animation_plan(board_row[1], prod_name)
     return {
         "storyboard_hash": board_row[0],
         "product_id": str(proj[2]) if proj[2] else None,
         "photo_ids": photo_ids,
+        "has_model": has_model,
         "frames": frames,
     }

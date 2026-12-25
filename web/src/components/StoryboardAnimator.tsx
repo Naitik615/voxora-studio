@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiUrl } from '../api';
+import { ModelViewer } from './ModelViewer';
 
 export type AnimFrame = {
   title: string;
@@ -61,10 +62,12 @@ function playCueSfx(ctx: AudioContext, cue: string) {
 export function StoryboardAnimator({
   productId,
   photoIds,
+  hasModel = false,
   frames,
 }: {
   productId: string | null;
   photoIds: string[];
+  hasModel?: boolean;
   frames: AnimFrame[];
 }) {
   const [playing, setPlaying] = useState(true);
@@ -431,29 +434,35 @@ export function StoryboardAnimator({
           </svg>
           )}
 
-          {/* Real Product Photo showcase inside Macro / Unboxing / CTA scenes */}
-          {cur.use_product_photo && photoUrl && (
+          {/* Real Jewelry 3D Model (or fallback Product Photo) inside Macro / Unboxing / CTA scenes */}
+          {cur.use_product_photo && productId && (hasModel || photoUrl) && (
             <div
               style={{
                 position: cur.svg_markup ? 'absolute' : 'relative',
                 bottom: cur.svg_markup ? 104 : undefined,
                 right: cur.svg_markup ? 18 : undefined,
-                width: cur.svg_markup ? 116 : cur.motif === 'velvet_box_open' ? 140 : 210,
-                height: cur.svg_markup ? 116 : cur.motif === 'velvet_box_open' ? 140 : 210,
+                width: cur.svg_markup ? 124 : cur.motif === 'velvet_box_open' ? 148 : 216,
+                height: cur.svg_markup ? 124 : cur.motif === 'velvet_box_open' ? 148 : 216,
                 borderRadius: cur.svg_markup ? 999 : 20,
                 overflow: 'hidden',
                 border: `2px solid ${cur.accent || '#e5a967'}`,
                 boxShadow: `0 0 36px ${cur.accent || '#e5a967'}55`,
+                background: '#181426',
                 transform: !cur.svg_markup && cur.motif === 'velvet_box_open' ? `translateY(${24 - ease * 36}px) scale(${0.8 + ease * 0.25})` : 'none',
               }}
             >
-              <img src={photoUrl} alt={cur.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              {hasModel ? (
+                <ModelViewer productId={productId} compact />
+              ) : (
+                photoUrl && <img src={photoUrl} alt={cur.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              )}
               {/* Shimmer sweep */}
               <div
                 style={{
                   position: 'absolute',
                   inset: 0,
-                  background: 'linear-gradient(120deg, transparent 30%, rgba(255,255,255,0.35) 50%, transparent 70%)',
+                  pointerEvents: 'none',
+                  background: 'linear-gradient(120deg, transparent 30%, rgba(255,255,255,0.28) 50%, transparent 70%)',
                   transform: `translateX(${(sceneProgress * 220 - 110).toFixed(0)}%)`,
                 }}
               />

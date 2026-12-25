@@ -9,10 +9,12 @@ export function ModelViewer({
   productId,
   dots = false,
   refreshKey = 0,
+  compact = false,
 }: {
   productId: string;
   dots?: boolean;
   refreshKey?: number;
+  compact?: boolean;
 }) {
   const mount = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -23,7 +25,7 @@ export function ModelViewer({
     setStatus('loading');
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#f4f5f9');
+    scene.background = new THREE.Color(compact ? '#181426' : '#f4f5f9');
     const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 100);
     camera.position.set(2.2, 1.4, 2.8);
 
@@ -145,6 +147,16 @@ export function ModelViewer({
       }
     };
   }, [productId, dots, refreshKey]);
+
+  if (compact) {
+    return (
+      <div
+        ref={mount}
+        aria-label="3D Product Model Preview"
+        style={{ width: '100%', height: '100%', position: 'relative' }}
+      />
+    );
+  }
 
   return (
     <div>

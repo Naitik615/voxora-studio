@@ -28,7 +28,7 @@ export function StudioView({
   const [chatMsg, setChatMsg] = useState('');
   const [pixelJob, setPixelJob] = useState<JobStatus>({ state: 'none' });
   const [pixelVersion, setPixelVersion] = useState(0);
-  const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; frames: AnimFrame[] } | null>(null);
+  const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] } | null>(null);
   const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -149,7 +149,7 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
-      const anim = await api<{ product_id: string | null; photo_ids: string[]; frames: AnimFrame[] }>(`/projects/${project.id}/preview-2d`, { method: 'POST' });
+      const anim = await api<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] }>(`/projects/${project.id}/preview-2d`, { method: 'POST' });
       setAnim2d(anim);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not render 2D animated preview');
@@ -389,7 +389,7 @@ export function StudioView({
                 </div>
 
                 {anim2d && anim2d.frames.length > 0 && (
-                  <StoryboardAnimator productId={anim2d.product_id} photoIds={anim2d.photo_ids} frames={anim2d.frames} />
+                  <StoryboardAnimator productId={anim2d.product_id} photoIds={anim2d.photo_ids} hasModel={anim2d.has_model} frames={anim2d.frames} />
                 )}
 
                 {pixelJob.state === 'done' && (
