@@ -123,67 +123,102 @@ def _gpu_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]
     }
 
 
-def _draw_scene_overlay(overlay_path: Path, text: str, w: int, h: int) -> None:
+def _draw_scene_overlay(overlay_path: Path, text: str, product_name: str, w: int, h: int) -> None:
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    clean = text.strip().strip("'\"")[:72]
+    draw = ImageDraw.Draw(img)
+    clean = text.strip().strip("'\"")[:68]
     if clean and clean.lower() not in ("none", "n/a", "null", "-"):
-        draw = ImageDraw.Draw(img)
-        font = _load_font(34)
+        font = _load_font(36)
         bbox = draw.textbbox((0, 0), clean, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        bx0 = max(32, (w - tw) // 2 - 30)
-        by0 = int(h * 0.78) - 18
-        bx1 = min(w - 32, (w + tw) // 2 + 30)
-        by1 = by0 + th + 38
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=18, fill=(19, 27, 46, 205), outline=(200, 138, 85, 255), width=2)
-        draw.text(((w - tw) // 2, by0 + 16), clean, fill=(255, 248, 235, 255), font=font)
+        bx0 = max(36, (w - tw) // 2 - 34)
+        by0 = int(h * 0.79) - 18
+        bx1 = min(w - 36, (w + tw) // 2 + 34)
+        by1 = by0 + th + 42
+        # Soft outer shadow + frosted dark pill
+        draw.rounded_rectangle((bx0 - 3, by0 + 4, bx1 + 3, by1 + 6), radius=20, fill=(0, 0, 0, 95))
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=18, fill=(15, 22, 40, 222), outline=(218, 165, 105, 235), width=2)
+        draw.text(((w - tw) // 2, by0 + 18), clean, fill=(255, 249, 238, 255), font=font)
+    elif product_name:
+        f_sub = _load_font(22)
+        tag = product_name.strip().upper()[:32]
+        tb = draw.textbbox((0, 0), tag, font=f_sub)
+        tw = tb[2] - tb[0]
+        draw.text(((w - tw) // 2, int(h * 0.82)), tag, fill=(235, 195, 138, 210), font=f_sub)
     img.save(overlay_path)
 
 
-def _compose_studio_frame(src: Path, dst: Path, scene: dict[str, Any], idx: int, total_scenes: int) -> None:
-    """Place the product photo onto a warm candlelit studio backdrop with vignette & luxury framing."""
+def _compose_studio_frame(src: Path, dst: Path, scene: dict[str, Any], idx: int, total_scenes: int, product_name: str = "") -> None:
+    """Place the product photo onto a warm candlelit studio backdrop with drop shadow, inner mat & progress bar."""
+    from PIL import ImageFilter
+
     w, h = 900, 1600
-    canvas = Image.new("RGB", (w, h), (19, 27, 46))
+    canvas = Image.new("RGB", (w, h), (16, 22, 38))
     draw = ImageDraw.Draw(canvas)
 
-    # Vertical navy-to-plum gradient + warm radial glow
     for y in range(h):
         t = y / float(h)
-        r = int(19 + t * 24)
-        g = int(27 + t * 3)
-        b = int(46 + t * 2)
+        r = int(16 + t * 22)
+        g = int(22 + t * 4)
+        b = int(38 + t * 4)
         draw.line([(0, y), (w, y)], fill=(r, g, b))
 
     glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
-    gd.ellipse((70, 260, w - 70, 1140), fill=(200, 138, 85, 55))
-    gd.ellipse((170, 380, w - 170, 1020), fill=(253, 230, 138, 40))
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), glow).convert("RGB")
+    gd.ellipse((40, 220, w - 40, 1180), fill=(200, 138, 85, 65))
+    gd.ellipse((150, 350, w - 150, 1050), fill=(253, 230, 138, 45))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=45))
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), glow)
 
-    # Product photo inside rounded gold-rimmed showcase card
+    card_w, card_h = 680, 780
+    card_x, card_y = (w - card_w) // 2, 290
+
+    # Soft blurred drop shadow behind showcase card
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        (card_x - 8, card_y + 18, card_x + card_w + 8, card_y + card_h + 26),
+        radius=38,
+        fill=(0, 0, 0, 160),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=22))
+    canvas = Image.alpha_composite(canvas, shadow).convert("RGB")
+
     with Image.open(src) as im:
         prod = ImageOps.exif_transpose(im).convert("RGB")
-        prod = ImageOps.fit(prod, (680, 760), method=Image.Resampling.LANCZOS)
+        prod = ImageOps.fit(prod, (card_w, card_h), method=Image.Resampling.LANCZOS)
 
-    mask = Image.new("L", (680, 760), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 680, 760), radius=34, fill=255)
-    card_x, card_y = (w - 680) // 2, 310
+    # Subtle warm edge vignette inside the photo card so bright backgrounds blend softly
+    edge_vig = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
+    evd = ImageDraw.Draw(edge_vig)
+    evd.rounded_rectangle((0, 0, card_w, card_h), radius=34, outline=(24, 22, 34, 90), width=26)
+    edge_vig = edge_vig.filter(ImageFilter.GaussianBlur(radius=14))
+    prod = Image.alpha_composite(prod.convert("RGBA"), edge_vig).convert("RGB")
+
+    mask = Image.new("L", (card_w, card_h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, card_w, card_h), radius=34, fill=255)
     canvas.paste(prod, (card_x, card_y), mask)
 
     cdraw = ImageDraw.Draw(canvas)
-    cdraw.rounded_rectangle((card_x - 3, card_y - 3, card_x + 683, card_y + 763), radius=36, outline=(200, 138, 85), width=4)
+    cdraw.rounded_rectangle((card_x - 2, card_y - 2, card_x + card_w + 2, card_y + card_h + 2), radius=36, outline=(218, 165, 105), width=4)
+    cdraw.rounded_rectangle((card_x - 10, card_y - 10, card_x + card_w + 10, card_y + card_h + 10), radius=42, outline=(218, 165, 105), width=1)
 
-    # Subtle top scene pill
-    title = str(scene.get("title") or f"Scene {idx + 1}").strip()[:34]
-    if title:
-        f_top = _load_font(26)
-        tb = cdraw.textbbox((0, 0), title, font=f_top)
-        tw = tb[2] - tb[0]
-        cdraw.rounded_rectangle((48, 56, 48 + tw + 44, 108), radius=20, fill=(15, 23, 42))
-        cdraw.rounded_rectangle((48, 56, 48 + tw + 44, 108), radius=20, outline=(200, 138, 85), width=2)
-        cdraw.text((70, 69), title, fill=(245, 194, 123), font=f_top)
+    # Minimal Reel-style segmented progress bar at top + brand eyebrow
+    bar_pad = 54
+    seg_gap = 10
+    seg_w = (w - bar_pad * 2 - seg_gap * max(0, total_scenes - 1)) // max(1, total_scenes)
+    for s_i in range(total_scenes):
+        sx0 = bar_pad + s_i * (seg_w + seg_gap)
+        col = (218, 165, 105) if s_i <= idx else (62, 70, 92)
+        cdraw.rounded_rectangle((sx0, 52, sx0 + seg_w, 59), radius=4, fill=col)
 
-    canvas.save(dst, format="JPEG", quality=93)
+    if product_name:
+        f_brand = _load_font(22)
+        brand_txt = product_name.strip().upper()[:30]
+        bb = cdraw.textbbox((0, 0), brand_txt, font=f_brand)
+        bw = bb[2] - bb[0]
+        cdraw.text(((w - bw) // 2, 86), brand_txt, fill=(225, 185, 128), font=f_brand)
+
+    canvas.save(dst, format="JPEG", quality=94)
 
 
 def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]:
@@ -208,17 +243,18 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
             frames = secs * 24
             src = photos[i % len(photos)]
             prep = work / f"src-{i:02d}.jpg"
-            _compose_studio_frame(src, prep, scene, i, len(scenes))
+            prod_name = str((package.get("product") or {}).get("name") or "")
+            _compose_studio_frame(src, prep, scene, i, len(scenes), product_name=prod_name)
 
             overlay = work / f"txt-{i:02d}.png"
-            _draw_scene_overlay(overlay, str(scene.get("on_screen_text") or ""), w, h)
+            _draw_scene_overlay(overlay, str(scene.get("on_screen_text") or ""), prod_name, w, h)
 
             clip = work / f"scene-{i:02d}.mp4"
             zoom_expr = "min(zoom+0.0014,1.12)" if i % 2 == 0 else "if(eq(on,1),1.10,max(1.0,zoom-0.0011))"
-            fade_out_st = max(0.0, secs - 0.3)
+            fade_out_st = max(0.0, secs - 0.16)
             vf = (
                 f"[0:v]zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=24,"
-                f"eq=contrast=1.04:saturation=1.08,fade=t=in:st=0:d=0.25,fade=t=out:st={fade_out_st:.2f}:d=0.3[bg];"
+                f"eq=contrast=1.04:saturation=1.08,fade=t=in:st=0:d=0.16,fade=t=out:st={fade_out_st:.2f}:d=0.16[bg];"
                 f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[out]"
             )
             subprocess.run(
