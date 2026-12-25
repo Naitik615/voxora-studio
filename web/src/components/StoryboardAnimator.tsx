@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiUrl } from '../api';
 
 export type AnimFrame = {
@@ -8,12 +8,55 @@ export type AnimFrame = {
   camera_motion: string;
   use_product_photo: boolean;
   text: string;
+  narration?: string;
+  voice_gender?: string;
   sfx_label: string;
+  sfx_cue?: string;
   bg_top: string;
   bg_bottom: string;
   accent: string;
   svg_markup?: string;
 };
+
+function playCueSfx(ctx: AudioContext, cue: string) {
+  const now = ctx.currentTime;
+  if (cue === 'tick') {
+    for (let i = 0; i < 3; i++) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.frequency.value = 1100;
+      g.gain.setValueAtTime(0.06, now + i * 0.45);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.45 + 0.04);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + i * 0.45);
+      osc.stop(now + i * 0.45 + 0.05);
+    }
+  } else if (cue === 'click') {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.07);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  } else if (cue === 'shimmer' || cue === 'chime') {
+    const notes = cue === 'shimmer' ? [880, 1108.73, 1318.51, 1760] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.045, now + idx * 0.09);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + idx * 0.09 + 0.65);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + idx * 0.09);
+      osc.stop(now + idx * 0.09 + 0.7);
+    });
+  }
+}
 
 export function StoryboardAnimator({
   productId,
@@ -25,7 +68,10 @@ export function StoryboardAnimator({
   frames: AnimFrame[];
 }) {
   const [playing, setPlaying] = useState(true);
+  const [soundOn, setSoundOn] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const lastAudioSceneRef = useRef<number>(-1);
 
   const totalSeconds = useMemo(
     () => Math.max(1, frames.reduce((acc, f) => acc + Math.max(1, f.seconds || 3), 0)),
@@ -60,8 +106,44 @@ export function StoryboardAnimator({
     return { activeIdx: 0, localT: 0, sceneProgress: 0 };
   }, [elapsed, frames]);
 
-  if (!frames.length) return null;
   const cur = frames[activeIdx];
+
+  // Trigger scene SFX + voiceover when sound is enabled and scene changes
+  useEffect(() => {
+    if (!cur || !soundOn || !playing) {
+      lastAudioSceneRef.current = -1;
+      window.speechSynthesis?.cancel();
+      return;
+    }
+    if (lastAudioSceneRef.current === activeIdx) return;
+    lastAudioSceneRef.current = activeIdx;
+    const ctx = audioCtxRef.current;
+    if (ctx && cur.sfx_cue && cur.sfx_cue !== 'none') {
+      playCueSfx(ctx, cur.sfx_cue);
+    }
+    const line = (cur.narration || '').trim();
+    if (line && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(line);
+      u.rate = 0.96;
+      u.pitch = cur.voice_gender === 'male' ? 0.88 : 1.08;
+      window.speechSynthesis.speak(u);
+    }
+  }, [activeIdx, soundOn, playing, cur]);
+
+  if (!frames.length || !cur) return null;
+
+  const toggleSound = () => {
+    if (!soundOn) {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AC && !audioCtxRef.current) audioCtxRef.current = new AC();
+      void audioCtxRef.current?.resume();
+      setSoundOn(true);
+    } else {
+      window.speechSynthesis?.cancel();
+      setSoundOn(false);
+    }
+  };
   const photoUrl =
     productId && photoIds.length > 0
       ? apiUrl(`/products/${productId}/photos/${photoIds[activeIdx % photoIds.length]}`)
@@ -439,6 +521,9 @@ export function StoryboardAnimator({
             </button>
             <button className="secondary" type="button" onClick={() => { setElapsed(0); setPlaying(true); }} style={{ padding: '6px 12px', fontSize: 13 }}>
               Restart
+            </button>
+            <button className="secondary" type="button" onClick={toggleSound} style={{ padding: '6px 12px', fontSize: 13 }}>
+              {soundOn ? '🔊 Sound On' : '🔇 Sound Off'}
             </button>
           </div>
           <span className="hint" style={{ margin: 0 }}>

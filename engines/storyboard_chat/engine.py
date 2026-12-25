@@ -458,7 +458,10 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
             "camera_motion": cameras[i % len(cameras)],
             "use_product_photo": _heuristic_motif(sc, i) in ("velvet_box_open", "jewelry_macro", "boutique_cta"),
             "text": str(sc.get("on_screen_text") or "").strip()[:80],
+            "narration": "",
+            "voice_gender": "female",
             "sfx_label": str(sc.get("sfx") or "").strip()[:48],
+            "sfx_cue": "shimmer" if "shimmer" in str(sc.get("sfx","")).lower() else "tick" if "tick" in str(sc.get("sfx","")).lower() else "click" if "click" in str(sc.get("sfx","")).lower() else "chime",
             "bg_top": "#131b2e",
             "bg_bottom": "#2b1e2e",
             "accent": "#e5a967",
@@ -479,10 +482,10 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
             "- EXPRESSIVE CHARACTERS (NOT plain circles/blobs): Draw proper faces (eyes, eyebrows, expression), distinct hairstyles, neck, clothing/collars/sarees, and articulated jointed arms/hands/fingers inside `<g>` groups.\n"
             "- MULTI-PART MOTION: Animate individual body parts & props using `<animateTransform>` / `<animate>` (e.g., head glance, breathing, swinging arm/wrist, ticking watch hands, opening box lid, shimmering jewelry sparkles, swaying curtains).\n"
             f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `use_product_photo` (true when showing product close-up/unboxing/CTA), "
-            "`bg_top`, `bg_bottom`, `accent` (#hex), and `sfx_label`.\n"
+            "`bg_top`, `bg_bottom`, `accent` (#hex), `sfx_label`, `sfx_cue` (`tick|click|shimmer|chime|none`), `narration` (short 1-line voiceover for key scenes or \"\" if silent), and `voice_gender` (`female|male`).\n"
             "Keep `<svg>` clean and self-contained (no <script>, no external URLs, use unique gradient IDs per scene like `g0`, `g1`).\n"
             "Return ONLY valid JSON: "
-            '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"svg_markup":str}]}.',
+            '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"sfx_cue":str,"narration":str,"voice_gender":str,"svg_markup":str}]}.',
             [{"role": "user", "content": json.dumps({"product": product_name, "color_lighting": storyboard.get("color_lighting", ""), "scenes": scenes}, ensure_ascii=False)}],
             4096,
             model=creative_model,
@@ -505,6 +508,12 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
                         fallback[i][ck] = v
                 if f.get("sfx_label"):
                     fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
+                if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
+                    fallback[i]["sfx_cue"] = f["sfx_cue"]
+                if f.get("narration"):
+                    fallback[i]["narration"] = str(f["narration"])[:160]
+                if f.get("voice_gender") in ("female", "male"):
+                    fallback[i]["voice_gender"] = f["voice_gender"]
                 clean_svg = _sanitize_svg(f.get("svg_markup", ""))
                 if clean_svg:
                     fallback[i]["svg_markup"] = clean_svg
