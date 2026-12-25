@@ -478,6 +478,8 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
         raw = _complete(
             "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
             "For EACH storyboard scene, design a rich, detailed 2D animated `<svg viewBox=\"0 0 360 640\">` illustration:\n"
+            "- CHARACTER & PALETTE CONSISTENCY (CRITICAL): Keep the exact same character appearance across every scene "
+            "(e.g., same hair color/style, skin tone, husband's navy blazer `#0f172a` & trimmed beard, wife's burgundy festive attire `#6b1d3a` & hair bun, and consistent warm candlelit palette `bg_top`/`bg_bottom`/`accent`).\n"
             "- DETAILED BACKGROUNDS: Include room architecture (doorways, curtains, vanity tables, flickering candles, wall sconces, mirrors, bokeh light).\n"
             "- EXPRESSIVE CHARACTERS (NOT plain circles/blobs): Draw proper faces (eyes, eyebrows, expression), distinct hairstyles, neck, clothing/collars/sarees, and articulated jointed arms/hands/fingers inside `<g>` groups.\n"
             "- MULTI-PART MOTION: Animate individual body parts & props using `<animateTransform>` / `<animate>` (e.g., head glance, breathing, swinging arm/wrist, ticking watch hands, opening box lid, shimmering jewelry sparkles, swaying curtains).\n"

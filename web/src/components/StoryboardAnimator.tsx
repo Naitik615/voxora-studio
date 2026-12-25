@@ -108,7 +108,7 @@ export function StoryboardAnimator({
 
   const cur = frames[activeIdx];
 
-  // Trigger scene SFX + voiceover when sound is enabled and scene changes
+  // Trigger scene SFX + voiceover + warm ambient pad when sound is enabled
   useEffect(() => {
     if (!cur || !soundOn || !playing) {
       lastAudioSceneRef.current = -1;
@@ -118,8 +118,21 @@ export function StoryboardAnimator({
     if (lastAudioSceneRef.current === activeIdx) return;
     lastAudioSceneRef.current = activeIdx;
     const ctx = audioCtxRef.current;
-    if (ctx && cur.sfx_cue && cur.sfx_cue !== 'none') {
-      playCueSfx(ctx, cur.sfx_cue);
+    if (ctx) {
+      if (cur.sfx_cue && cur.sfx_cue !== 'none') {
+        playCueSfx(ctx, cur.sfx_cue);
+      }
+      // Subtle warm ambient pad per scene so transitions feel continuous
+      const padOsc = ctx.createOscillator();
+      const padGain = ctx.createGain();
+      padOsc.type = 'sine';
+      padOsc.frequency.value = activeIdx % 2 === 0 ? 220 : 261.63;
+      padGain.gain.setValueAtTime(0.001, ctx.currentTime);
+      padGain.gain.linearRampToValueAtTime(0.018, ctx.currentTime + 0.4);
+      padGain.gain.exponentialRampToValueAtTime(0.0008, ctx.currentTime + Math.max(1.2, cur.seconds - 0.2));
+      padOsc.connect(padGain).connect(ctx.destination);
+      padOsc.start(ctx.currentTime);
+      padOsc.stop(ctx.currentTime + Math.max(1.3, cur.seconds));
     }
     const line = (cur.narration || '').trim();
     if (line && 'speechSynthesis' in window) {
@@ -381,10 +394,35 @@ export function StoryboardAnimator({
               </g>
             )}
 
+            {cur.motif === 'jewelry_macro' && (
+              <g>
+                {/* Velvet display pedestal & warm spotlight rays */}
+                <polygon points="180,40 315,430 45,430" fill="url(#warmGlow)" opacity="0.55" />
+                <ellipse cx="180" cy="435" rx="115" ry="26" fill="#3b0d22" stroke="url(#goldRim)" strokeWidth="2" />
+                <ellipse cx="180" cy="428" rx="92" ry="18" fill="#521230" />
+                {/* Orbiting sparkle stars */}
+                {[0, 1, 2, 3].map((s) => {
+                  const ang = elapsed * 0.9 + (s * Math.PI) / 2;
+                  const sx = 180 + Math.cos(ang) * 116;
+                  const sy = 285 + Math.sin(ang) * 95;
+                  return (
+                    <path
+                      key={s}
+                      d={`M${sx},${sy - 9} L${sx + 2.5},${sy - 2.5} L${sx + 9},${sy} L${sx + 2.5},${sy + 2.5} L${sx},${sy + 9} L${sx - 2.5},${sy + 2.5} L${sx - 9},${sy} L${sx - 2.5},${sy - 2.5} Z`}
+                      fill="#fffbeb"
+                      opacity={0.45 + 0.45 * Math.sin(elapsed * 4 + s)}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
             {cur.motif === 'boutique_cta' && (
               <g>
-                <rect x="24" y="34" width="312" height="572" rx="20" fill="none" stroke="url(#goldRim)" strokeWidth="2" opacity="0.7" />
-                <rect x="34" y="44" width="292" height="552" rx="14" fill="none" stroke="url(#goldRim)" strokeWidth="0.8" opacity="0.4" />
+                <rect x="24" y="34" width="312" height="572" rx="20" fill="none" stroke="url(#goldRim)" strokeWidth="2" opacity="0.75" />
+                <rect x="34" y="44" width="292" height="552" rx="14" fill="none" stroke="url(#goldRim)" strokeWidth="0.9" opacity="0.45" />
+                <polygon points="180,95 305,410 55,410" fill="url(#warmGlow)" opacity="0.45" />
+                <circle cx="180" cy="295" r="126" fill="none" stroke="url(#goldRim)" strokeWidth="1.2" strokeDasharray="4 6" opacity="0.6" />
               </g>
             )}
 
@@ -476,6 +514,11 @@ export function StoryboardAnimator({
               }}
             >
               {cur.text.replace(/^['"]|['"]$/g, '')}
+            </div>
+          )}
+          {cur.narration && (
+            <div style={{ fontSize: 12, color: '#fef3c7', textAlign: 'center', fontStyle: 'italic', textShadow: '0 1px 4px #000' }}>
+              “{cur.narration}”
             </div>
           )}
           {cur.sfx_label && (
