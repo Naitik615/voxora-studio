@@ -15,6 +15,20 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from gateway.core.config import setting, test_mode
 
 
+def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    for path in (
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ):
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                pass
+    return ImageFont.load_default(size=size)
+
+
 def _burn_watermark(source: Path, target: Path) -> None:
     """Burn a persistent watermark across the unpaid review preview; keep final.mp4 private."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -22,9 +36,11 @@ def _burn_watermark(source: Path, target: Path) -> None:
         badge = Path(tmp) / "watermark.png"
         img = Image.new("RGBA", (720, 1280), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((90, 595, 630, 685), radius=14, fill=(0, 0, 0, 155))
-        font = ImageFont.load_default()
-        d.text((220, 632), "VOXORA  •  UNPAID PREVIEW", fill=(255, 255, 255, 240), font=font)
+        d.rounded_rectangle((70, 585, 650, 695), radius=16, fill=(0, 0, 0, 165))
+        font = _load_font(30)
+        bbox = d.textbbox((0, 0), "VOXORA  •  UNPAID PREVIEW", font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        d.text(((720 - tw) // 2, 640 - th // 2 - 4), "VOXORA  •  UNPAID PREVIEW", fill=(255, 255, 255, 240), font=font)
         img.save(badge)
 
         tmp_out = target.with_suffix(".tmp.mp4")
@@ -112,14 +128,14 @@ def _draw_scene_overlay(overlay_path: Path, text: str, w: int, h: int) -> None:
     clean = text.strip().strip("'\"")[:72]
     if clean and clean.lower() not in ("none", "n/a", "null", "-"):
         draw = ImageDraw.Draw(img)
-        font = ImageFont.load_default()
+        font = _load_font(34)
         bbox = draw.textbbox((0, 0), clean, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        bx0 = max(36, (w - tw) // 2 - 28)
-        by0 = int(h * 0.79) - 16
-        bx1 = min(w - 36, (w + tw) // 2 + 28)
-        by1 = by0 + th + 32
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=16, fill=(19, 27, 46, 185))
+        bx0 = max(32, (w - tw) // 2 - 30)
+        by0 = int(h * 0.78) - 18
+        bx1 = min(w - 32, (w + tw) // 2 + 30)
+        by1 = by0 + th + 38
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=18, fill=(19, 27, 46, 205), outline=(200, 138, 85, 255), width=2)
         draw.text(((w - tw) // 2, by0 + 16), clean, fill=(255, 248, 235, 255), font=font)
     img.save(overlay_path)
 
