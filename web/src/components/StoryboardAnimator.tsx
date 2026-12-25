@@ -117,71 +117,94 @@ export function StoryboardAnimator({
           ) : (
           <svg viewBox="0 0 360 640" style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}>
             <defs>
-              <radialGradient id="warmGlow" cx="50%" cy="45%" r="55%">
-                <stop offset="0%" stopColor={cur.accent || '#e5a967'} stopOpacity="0.38" />
+              <radialGradient id="warmGlow" cx="50%" cy="42%" r="58%">
+                <stop offset="0%" stopColor={cur.accent || '#e5a967'} stopOpacity="0.45" />
+                <stop offset="60%" stopColor={cur.accent || '#e5a967'} stopOpacity="0.12" />
                 <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id="goldRim" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#fde68a" />
+                <stop offset="50%" stopColor={cur.accent || '#e5a967'} />
+                <stop offset="100%" stopColor="#92400e" />
+              </linearGradient>
+              <radialGradient id="vignette" cx="50%" cy="50%" r="70%">
+                <stop offset="60%" stopColor="#000" stopOpacity="0" />
+                <stop offset="100%" stopColor="#000" stopOpacity="0.55" />
               </radialGradient>
             </defs>
             <rect width="360" height="640" fill="url(#warmGlow)" />
 
             {/* Floating golden bokeh particles */}
-            {[0, 1, 2, 3, 4, 5].map((p) => {
-              const bx = 45 + ((p * 57 + activeIdx * 31) % 270);
-              const by = 110 + ((p * 91 - Math.round(elapsed * 24) + 600) % 420);
-              const br = 2 + (p % 3) * 1.5;
-              return <circle key={p} cx={bx} cy={by} r={br} fill={cur.accent || '#f5c27b'} opacity={0.35 + 0.3 * Math.sin(elapsed * 3 + p)} />;
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((p) => {
+              const bx = 35 + ((p * 47 + activeIdx * 31) % 290);
+              const by = 90 + ((p * 83 - Math.round(elapsed * 22) + 600) % 450);
+              const br = 2 + (p % 4) * 1.4;
+              return <circle key={p} cx={bx} cy={by} r={br} fill={cur.accent || '#f5c27b'} opacity={0.28 + 0.35 * Math.sin(elapsed * 3 + p)} />;
             })}
 
             {/* Scene-specific 2D vector illustration */}
             {cur.motif === 'waiting_watch' && (
               <g>
-                {/* Curtain drape */}
-                <path d="M0,0 L78,0 Q60,260 88,640 L0,640 Z" fill="#2b1222" opacity="0.7" />
+                {/* Warm doorway & velvet curtain */}
+                <rect x="24" y="40" width="312" height="520" rx="12" fill="none" stroke="url(#goldRim)" strokeWidth="1.5" opacity="0.35" />
+                <path d="M0,0 L88,0 Q66,260 96,640 L0,640 Z" fill="#3b0d22" opacity="0.82" />
+                <path d="M88,0 Q66,260 96,640" stroke="url(#goldRim)" strokeWidth="1.5" fill="none" opacity="0.5" />
                 {/* Husband silhouette */}
-                <circle cx="180" cy="215" r="36" fill="#0f172a" stroke={cur.accent} strokeWidth="1.5" />
-                <path d="M115,430 Q120,275 180,275 Q240,275 245,430 Z" fill="#0f172a" />
+                <circle cx="184" cy="205" r="36" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="2" />
+                <path d="M116,440 Q122,265 184,265 Q246,265 252,440 Z" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.95" />
                 {/* Raised wrist + animated ticking watch */}
-                <path d="M132,330 Q155,355 198,340" stroke="#0f172a" strokeWidth="22" strokeLinecap="round" fill="none" />
-                <circle cx="204" cy="336" r="22" fill="#1e293b" stroke={cur.accent} strokeWidth="3" />
+                <path d="M132,330 Q158,360 205,342" stroke="#0f172a" strokeWidth="22" strokeLinecap="round" fill="none" />
+                <circle cx="212" cy="338" r="24" fill="#1e293b" stroke="url(#goldRim)" strokeWidth="3" />
+                <circle cx="212" cy="338" r="18" fill="#0b132b" />
                 <line
-                  x1="204"
-                  y1="336"
-                  x2={204 + Math.cos(elapsed * 6 - Math.PI / 2) * 14}
-                  y2={336 + Math.sin(elapsed * 6 - Math.PI / 2) * 14}
+                  x1="212"
+                  y1="338"
+                  x2={212 + Math.cos(elapsed * 6 - Math.PI / 2) * 14}
+                  y2={338 + Math.sin(elapsed * 6 - Math.PI / 2) * 14}
                   stroke="#fbbf24"
                   strokeWidth="2.5"
                   strokeLinecap="round"
                 />
-                <line x1="204" y1="336" x2="204" y2="325" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+                <line x1="212" y1="338" x2="212" y2="326" stroke="#f8fafc" strokeWidth="2" strokeLinecap="round" />
               </g>
             )}
 
             {cur.motif === 'velvet_box_open' && (
               <g>
-                {/* Velvet box base */}
-                <rect x="82" y="340" width="196" height="86" rx="14" fill="#3b0d22" stroke={cur.accent} strokeWidth="2" />
-                {/* Inner golden glow */}
-                <ellipse cx="180" cy="342" rx={70 + ease * 14} ry="16" fill={cur.accent} opacity={0.25 + ease * 0.45} />
+                {/* Dressing table reflection */}
+                <ellipse cx="180" cy="445" rx="145" ry="26" fill="#000" opacity="0.35" />
+                {/* Velvet box base + gold clasp */}
+                <rect x="76" y="340" width="208" height="92" rx="16" fill="#3b0d22" stroke="url(#goldRim)" strokeWidth="2.5" />
+                <rect x="166" y="340" width="28" height="10" rx="3" fill="url(#goldRim)" />
+                {/* Inner golden light beam */}
+                <polygon points="100,340 260,340 295,180 65,180" fill="url(#warmGlow)" opacity={0.35 + ease * 0.45} />
                 {/* Opening lid */}
-                <g transform={`translate(180, 340) rotate(${-10 - ease * 62}) translate(-180, -340)`}>
-                  <rect x="82" y="274" width="196" height="66" rx="14" fill="#50122e" stroke={cur.accent} strokeWidth="2" />
+                <g transform={`translate(180, 340) rotate(${-12 - ease * 64}) translate(-180, -340)`}>
+                  <rect x="76" y="270" width="208" height="70" rx="16" fill="#521230" stroke="url(#goldRim)" strokeWidth="2.5" />
                 </g>
               </g>
             )}
 
             {(cur.motif === 'earring_wear' || cur.motif === 'mirror_touch') && (
               <g>
-                {/* Ornate vanity mirror frame */}
-                <ellipse cx="180" cy="290" rx="112" ry="155" fill="rgba(255,248,235,0.06)" stroke={cur.accent} strokeWidth="4" />
-                <ellipse cx="180" cy="290" rx="102" ry="144" fill="none" stroke={cur.accent} strokeWidth="1" opacity="0.6" />
+                {/* Ornate illuminated vanity mirror */}
+                <ellipse cx="180" cy="285" rx="116" ry="160" fill="rgba(255,248,235,0.07)" stroke="url(#goldRim)" strokeWidth="5" />
+                <ellipse cx="180" cy="285" rx="104" ry="148" fill="none" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.65" />
+                {/* Diagonal mirror glass sheen */}
+                <line x1="115" y1="200" x2="155" y2="160" stroke="#fff" strokeWidth="3" strokeLinecap="round" opacity="0.22" />
+                <line x1="115" y1="225" x2="175" y2="165" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.16" />
                 {/* Woman silhouette + glowing earring */}
-                <circle cx="180" cy="255" r="38" fill="#1e293b" />
-                <path d="M122,430 Q128,315 180,315 Q232,315 238,430 Z" fill="#1e293b" />
-                {/* Twinkling earring highlight on ear */}
-                <circle cx="218" cy="268" r={5 + Math.sin(elapsed * 5) * 1.5} fill="#fbbf24" />
+                <circle cx="180" cy="252" r="38" fill="#1e293b" stroke="url(#goldRim)" strokeWidth="1.5" />
+                <path d="M120,432 Q128,312 180,312 Q232,312 240,432 Z" fill="#1e293b" />
+                {/* Twinkling 4-point star sparkle on earring */}
+                <circle cx="218" cy="266" r={6 + Math.sin(elapsed * 5) * 1.8} fill="#fbbf24" opacity="0.9" />
+                <path
+                  d={`M218,${250 - Math.sin(elapsed * 4) * 3} L221,263 L234,266 L221,269 L218,${282 + Math.sin(elapsed * 4) * 3} L215,269 L202,266 L215,263 Z`}
+                  fill="#fffbeb"
+                />
                 {/* Animated hand gently touching ear */}
                 <path
-                  d={`M255,390 Q242,${330 - ease * 18} 224,${278 - ease * 6}`}
+                  d={`M258,392 Q242,${332 - ease * 18} 224,${278 - ease * 6}`}
                   stroke="#d6a582"
                   strokeWidth="12"
                   strokeLinecap="round"
@@ -192,20 +215,30 @@ export function StoryboardAnimator({
 
             {(cur.motif === 'walking_out' || cur.motif === 'couple_smile') && (
               <g>
-                {/* Warm doorway arch */}
-                <path d="M90,520 L90,170 Q180,95 270,170 L270,520" fill="rgba(229,169,103,0.12)" stroke={cur.accent} strokeWidth="2" />
-                <g transform={`translate(${cur.motif === 'walking_out' ? -30 + ease * 45 : 0}, 0)`}>
-                  <circle cx="150" cy="250" r="28" fill="#0f172a" />
-                  <path d="M108,450 Q114,295 150,295 Q186,295 192,450 Z" fill="#0f172a" />
+                {/* Warm arched doorway */}
+                <path d="M84,530 L84,168 Q180,88 276,168 L276,530" fill="rgba(229,169,103,0.14)" stroke="url(#goldRim)" strokeWidth="2.5" />
+                <g transform={`translate(${cur.motif === 'walking_out' ? -28 + ease * 44 : 0}, 0)`}>
+                  <circle cx="150" cy="248" r="28" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="1.5" />
+                  <path d="M106,455 Q114,295 150,295 Q186,295 194,455 Z" fill="#0f172a" />
                 </g>
                 {cur.motif === 'couple_smile' && (
-                  <g transform={`translate(${20 - ease * 18}, 0)`}>
-                    <circle cx="222" cy="236" r="30" fill="#1e293b" />
-                    <path d="M178,450 Q184,282 222,282 Q260,282 266,450 Z" fill="#1e293b" />
+                  <g transform={`translate(${22 - ease * 18}, 0)`}>
+                    <circle cx="222" cy="234" r="30" fill="#1e293b" stroke="url(#goldRim)" strokeWidth="1.5" />
+                    <path d="M176,455 Q184,280 222,280 Q260,280 268,455 Z" fill="#1e293b" />
                   </g>
                 )}
               </g>
             )}
+
+            {cur.motif === 'boutique_cta' && (
+              <g>
+                <rect x="24" y="34" width="312" height="572" rx="20" fill="none" stroke="url(#goldRim)" strokeWidth="2" opacity="0.7" />
+                <rect x="34" y="44" width="292" height="552" rx="14" fill="none" stroke="url(#goldRim)" strokeWidth="0.8" opacity="0.4" />
+              </g>
+            )}
+
+            {/* Cinematic vignette */}
+            <rect width="360" height="640" fill="url(#vignette)" pointerEvents="none" />
           </svg>
           )}
 
