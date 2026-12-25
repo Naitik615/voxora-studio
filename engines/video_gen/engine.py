@@ -187,12 +187,15 @@ def _compose_studio_frame(src: Path, dst: Path, scene: dict[str, Any], idx: int,
         prod = ImageOps.exif_transpose(im).convert("RGB")
         prod = ImageOps.fit(prod, (card_w, card_h), method=Image.Resampling.LANCZOS)
 
-    # Subtle warm edge vignette inside the photo card so bright backgrounds blend softly
+    # Soft radial corner-vignette & warm luxury tone inside the card
     edge_vig = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
     evd = ImageDraw.Draw(edge_vig)
-    evd.rounded_rectangle((0, 0, card_w, card_h), radius=34, outline=(24, 22, 34, 90), width=26)
-    edge_vig = edge_vig.filter(ImageFilter.GaussianBlur(radius=14))
+    evd.rounded_rectangle((0, 0, card_w, card_h), radius=34, outline=(28, 20, 32, 130), width=42)
+    edge_vig = edge_vig.filter(ImageFilter.GaussianBlur(radius=22))
     prod = Image.alpha_composite(prod.convert("RGBA"), edge_vig).convert("RGB")
+    # Subtle warm studio grade on bright pixels
+    warm_tint = Image.new("RGB", (card_w, card_h), (255, 246, 232))
+    prod = Image.blend(prod, warm_tint, 0.06)
 
     mask = Image.new("L", (card_w, card_h), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, card_w, card_h), radius=34, fill=255)
@@ -234,6 +237,13 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
     clean_target.parent.mkdir(parents=True, exist_ok=True)
     work = clean_target.parent / "vid-work"
     work.mkdir(exist_ok=True)
+    # Create a diagonal golden shimmer strip for animated light sweep across the card
+    shimmer_path = clean_target.parent / "shimmer.png"
+    sh_img = Image.new("RGBA", (220, h), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_img)
+    sh_draw.polygon([(80, 0), (220, 0), (140, h), (0, h)], fill=(255, 244, 214, 42))
+    sh_img.save(shimmer_path)
+
     clips: list[Path] = []
     total_secs = 0
     try:
@@ -254,13 +264,15 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
             fade_out_st = max(0.0, secs - 0.16)
             vf = (
                 f"[0:v]zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=24,"
-                f"eq=contrast=1.04:saturation=1.08,fade=t=in:st=0:d=0.16,fade=t=out:st={fade_out_st:.2f}:d=0.16[bg];"
-                f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[out]"
+                f"eq=contrast=1.05:saturation=1.10[bg];"
+                f"[bg][2:v]overlay=x='-220+(t/{secs})*1160':y=0:shortest=1,"
+                f"fade=t=in:st=0:d=0.16,fade=t=out:st={fade_out_st:.2f}:d=0.16[lit];"
+                f"[lit][1:v]overlay=0:0:format=auto,format=yuv420p[out]"
             )
             subprocess.run(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-loop", "1", "-i", str(prep), "-i", str(overlay),
+                    "-loop", "1", "-i", str(prep), "-i", str(overlay), "-loop", "1", "-i", str(shimmer_path),
                     "-filter_complex", vf, "-map", "[out]",
                     "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                     str(clip),
@@ -308,6 +320,7 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
             "bytes": clean_target.stat().st_size,
         }
     finally:
+        shimmer_path.unlink(missing_ok=True)
         shutil.rmtree(work, ignore_errors=True)
 
 
