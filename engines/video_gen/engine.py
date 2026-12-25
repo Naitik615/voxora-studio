@@ -140,8 +140,54 @@ def _draw_scene_overlay(overlay_path: Path, text: str, w: int, h: int) -> None:
     img.save(overlay_path)
 
 
+def _compose_studio_frame(src: Path, dst: Path, scene: dict[str, Any], idx: int, total_scenes: int) -> None:
+    """Place the product photo onto a warm candlelit studio backdrop with vignette & luxury framing."""
+    w, h = 900, 1600
+    canvas = Image.new("RGB", (w, h), (19, 27, 46))
+    draw = ImageDraw.Draw(canvas)
+
+    # Vertical navy-to-plum gradient + warm radial glow
+    for y in range(h):
+        t = y / float(h)
+        r = int(19 + t * 24)
+        g = int(27 + t * 3)
+        b = int(46 + t * 2)
+        draw.line([(0, y), (w, y)], fill=(r, g, b))
+
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse((70, 260, w - 70, 1140), fill=(200, 138, 85, 55))
+    gd.ellipse((170, 380, w - 170, 1020), fill=(253, 230, 138, 40))
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), glow).convert("RGB")
+
+    # Product photo inside rounded gold-rimmed showcase card
+    with Image.open(src) as im:
+        prod = ImageOps.exif_transpose(im).convert("RGB")
+        prod = ImageOps.fit(prod, (680, 760), method=Image.Resampling.LANCZOS)
+
+    mask = Image.new("L", (680, 760), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 680, 760), radius=34, fill=255)
+    card_x, card_y = (w - 680) // 2, 310
+    canvas.paste(prod, (card_x, card_y), mask)
+
+    cdraw = ImageDraw.Draw(canvas)
+    cdraw.rounded_rectangle((card_x - 3, card_y - 3, card_x + 683, card_y + 763), radius=36, outline=(200, 138, 85), width=4)
+
+    # Subtle top scene pill
+    title = str(scene.get("title") or f"Scene {idx + 1}").strip()[:34]
+    if title:
+        f_top = _load_font(26)
+        tb = cdraw.textbbox((0, 0), title, font=f_top)
+        tw = tb[2] - tb[0]
+        cdraw.rounded_rectangle((48, 56, 48 + tw + 44, 108), radius=20, fill=(15, 23, 42))
+        cdraw.rounded_rectangle((48, 56, 48 + tw + 44, 108), radius=20, outline=(200, 138, 85), width=2)
+        cdraw.text((70, 69), title, fill=(245, 194, 123), font=f_top)
+
+    canvas.save(dst, format="JPEG", quality=93)
+
+
 def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[str, Any]:
-    """Render a 9:16 vertical commercial reel from real product photos, text overlays, and subtle ambient audio."""
+    """Render a 9:16 vertical commercial reel with studio framing, fade transitions, text overlays, and chord audio."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("FFmpeg is not installed.")
     scenes = (package.get("storyboard") or {}).get("scenes") or []
@@ -162,19 +208,17 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
             frames = secs * 24
             src = photos[i % len(photos)]
             prep = work / f"src-{i:02d}.jpg"
-            with Image.open(src) as im:
-                ImageOps.exif_transpose(im).convert("RGB").save(prep, format="JPEG", quality=92)
+            _compose_studio_frame(src, prep, scene, i, len(scenes))
 
             overlay = work / f"txt-{i:02d}.png"
             _draw_scene_overlay(overlay, str(scene.get("on_screen_text") or ""), w, h)
 
             clip = work / f"scene-{i:02d}.mp4"
-            # Alternate subtle zoom-in and gentle pan across scenes for dynamic reel pacing
-            zoom_expr = "min(zoom+0.0015,1.16)" if i % 2 == 0 else "if(eq(on,1),1.14,max(1.0,zoom-0.0012))"
+            zoom_expr = "min(zoom+0.0014,1.12)" if i % 2 == 0 else "if(eq(on,1),1.10,max(1.0,zoom-0.0011))"
+            fade_out_st = max(0.0, secs - 0.3)
             vf = (
-                f"[0:v]scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
-                f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=24,"
-                f"eq=contrast=1.05:saturation=1.10[bg];"
+                f"[0:v]zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=24,"
+                f"eq=contrast=1.04:saturation=1.08,fade=t=in:st=0:d=0.25,fade=t=out:st={fade_out_st:.2f}:d=0.3[bg];"
                 f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[out]"
             )
             subprocess.run(
@@ -182,7 +226,7 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                     "-loop", "1", "-i", str(prep), "-i", str(overlay),
                     "-filter_complex", vf, "-map", "[out]",
-                    "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                    "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                     str(clip),
                 ],
                 check=True,
@@ -201,14 +245,18 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
             capture_output=True,
         )
 
-        # Add subtle warm ambient pad so output has a clean AAC audio track
+        # Warm ambient A-major chord pad (A3 + C#4 + E4)
         tmp_out = clean_target.with_suffix(".tmp.mp4")
         subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-i", str(silent_out),
                 "-f", "lavfi", "-t", str(total_secs), "-i", "sine=frequency=220:sample_rate=44100",
-                "-filter_complex", f"[1:a]volume=0.04,afade=t=in:st=0:d=1,afade=t=out:st={max(0, total_secs - 1)}:d=1[aud]",
+                "-f", "lavfi", "-t", str(total_secs), "-i", "sine=frequency=277.18:sample_rate=44100",
+                "-f", "lavfi", "-t", str(total_secs), "-i", "sine=frequency=329.63:sample_rate=44100",
+                "-filter_complex",
+                f"[1:a][2:a][3:a]amix=inputs=3:normalize=0,lowpass=f=650,volume=0.04,"
+                f"afade=t=in:st=0:d=1.2,afade=t=out:st={max(0, total_secs - 1.2):.2f}:d=1.2[aud]",
                 "-map", "0:v", "-map", "[aud]", "-c:v", "copy", "-c:a", "aac", "-shortest",
                 str(tmp_out),
             ],
