@@ -110,6 +110,7 @@ export function StoryboardAnimator({
         >
           {cur.svg_markup ? (
             <div
+              className="anim-svg-wrap"
               style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
               dangerouslySetInnerHTML={{ __html: cur.svg_markup }}
             />
@@ -212,14 +213,16 @@ export function StoryboardAnimator({
           {cur.use_product_photo && photoUrl && (
             <div
               style={{
-                position: 'relative',
-                width: cur.motif === 'velvet_box_open' ? 140 : 210,
-                height: cur.motif === 'velvet_box_open' ? 140 : 210,
-                borderRadius: 20,
+                position: cur.svg_markup ? 'absolute' : 'relative',
+                bottom: cur.svg_markup ? 104 : undefined,
+                right: cur.svg_markup ? 18 : undefined,
+                width: cur.svg_markup ? 116 : cur.motif === 'velvet_box_open' ? 140 : 210,
+                height: cur.svg_markup ? 116 : cur.motif === 'velvet_box_open' ? 140 : 210,
+                borderRadius: cur.svg_markup ? 999 : 20,
                 overflow: 'hidden',
                 border: `2px solid ${cur.accent || '#e5a967'}`,
                 boxShadow: `0 0 36px ${cur.accent || '#e5a967'}55`,
-                transform: cur.motif === 'velvet_box_open' ? `translateY(${24 - ease * 36}px) scale(${0.8 + ease * 0.25})` : 'none',
+                transform: !cur.svg_markup && cur.motif === 'velvet_box_open' ? `translateY(${24 - ease * 36}px) scale(${0.8 + ease * 0.25})` : 'none',
               }}
             >
               <img src={photoUrl} alt={cur.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
