@@ -12,6 +12,7 @@ export type AnimFrame = {
   bg_top: string;
   bg_bottom: string;
   accent: string;
+  svg_markup?: string;
 };
 
 export function StoryboardAnimator({
@@ -107,6 +108,12 @@ export function StoryboardAnimator({
             justifyContent: 'center',
           }}
         >
+          {cur.svg_markup ? (
+            <div
+              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
+              dangerouslySetInnerHTML={{ __html: cur.svg_markup }}
+            />
+          ) : (
           <svg viewBox="0 0 360 640" style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}>
             <defs>
               <radialGradient id="warmGlow" cx="50%" cy="45%" r="55%">
@@ -199,6 +206,7 @@ export function StoryboardAnimator({
               </g>
             )}
           </svg>
+          )}
 
           {/* Real Product Photo showcase inside Macro / Unboxing / CTA scenes */}
           {cur.use_product_photo && photoUrl && (

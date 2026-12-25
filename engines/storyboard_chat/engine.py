@@ -413,8 +413,21 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
     }
 
 
+def _sanitize_svg(svg: str) -> str:
+    """Keep only safe vector/SMIL animation SVG markup; strip scripts and event handlers."""
+    import re
+
+    s = str(svg or "").strip()
+    if "<svg" not in s:
+        return ""
+    s = re.sub(r"<\s*(script|foreignObject|iframe|object|embed)[^>]*>.*?<\s*/\s*\1\s*>", "", s, flags=re.I | re.S)
+    s = re.sub(r"\son[a-z]+\s*=\s*(['\"]).*?\1", "", s, flags=re.I | re.S)
+    s = re.sub(r"javascript\s*:", "", s, flags=re.I)
+    return s[:12000]
+
+
 def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") -> list[dict[str, Any]]:
-    """Convert storyboard scenes into structured 2D vector animation keyframes for interactive preview."""
+    """Use Velona Creative AI to generate detailed custom 2D animated SVG scenes + choreography."""
     scenes = storyboard.get("scenes") or []
     motifs = ("waiting_watch", "velvet_box_open", "jewelry_macro", "earring_wear", "mirror_touch", "walking_out", "couple_smile", "boutique_cta")
     cameras = ("push_in", "pull_out", "pan_left", "pan_right", "rack_focus")
@@ -449,6 +462,7 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
             "bg_top": "#131b2e",
             "bg_bottom": "#2b1e2e",
             "accent": "#e5a967",
+            "svg_markup": "",
         }
         for i, sc in enumerate(scenes[:12])
     ]
@@ -457,17 +471,20 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
         return fallback
 
     try:
+        creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
         raw = _complete(
-            "Map each storyboard scene to a 2D animated preview keyframe.\n"
-            f"Allowed `motif`: {', '.join(motifs)}.\n"
-            f"Allowed `camera_motion`: {', '.join(cameras)}.\n"
-            "Set `use_product_photo: true` when the scene shows the product close-up, unboxing, or final CTA.\n"
-            "Pick rich atmospheric hex colors (`bg_top`, `bg_bottom`, `accent`) matching the scene's lighting.\n"
+            "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
+            "For EACH storyboard scene, design a rich, atmospheric, detailed 2D animated `<svg viewBox=\"0 0 360 640\">` illustration "
+            "that brings that exact scene to life with layered gradients, architectural/room details, expressive character silhouettes/hands/props, "
+            "and smooth SMIL `<animate>` / `<animateTransform>` motion (e.g. ticking watch hands, opening box lid, shimmering light rays, swaying curtains, walking motion, sparkles).\n"
+            f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `use_product_photo` (true when showing product close-up/unboxing/CTA), "
+            "`bg_top`, `bg_bottom`, `accent` (#hex), and `sfx_label`.\n"
+            "Keep `<svg>` clean and self-contained (no <script>, no external URLs, use unique gradient IDs per scene like `g0`, `g1`).\n"
             "Return ONLY valid JSON: "
-            '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str}]}.',
-            [{"role": "user", "content": json.dumps({"product": product_name, "scenes": scenes}, ensure_ascii=False)}],
-            1400,
-            model=setting("VELONA_MODEL", "google/gemini-2.5-flash-lite"),
+            '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"svg_markup":str}]}.',
+            [{"role": "user", "content": json.dumps({"product": product_name, "color_lighting": storyboard.get("color_lighting", ""), "scenes": scenes}, ensure_ascii=False)}],
+            4096,
+            model=creative_model,
         )
         res = _parse_json(raw)
         ai_frames = res.get("frames") if isinstance(res, dict) else None
@@ -487,6 +504,9 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
                         fallback[i][ck] = v
                 if f.get("sfx_label"):
                     fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
+                clean_svg = _sanitize_svg(f.get("svg_markup", ""))
+                if clean_svg:
+                    fallback[i]["svg_markup"] = clean_svg
     except Exception:
         pass
     return fallback
