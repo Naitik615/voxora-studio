@@ -474,9 +474,10 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
         creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
         raw = _complete(
             "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
-            "For EACH storyboard scene, design a rich, atmospheric, detailed 2D animated `<svg viewBox=\"0 0 360 640\">` illustration "
-            "that brings that exact scene to life with layered gradients, architectural/room details, expressive character silhouettes/hands/props, "
-            "and smooth SMIL `<animate>` / `<animateTransform>` motion (e.g. ticking watch hands, opening box lid, shimmering light rays, swaying curtains, walking motion, sparkles).\n"
+            "For EACH storyboard scene, design a rich, detailed 2D animated `<svg viewBox=\"0 0 360 640\">` illustration:\n"
+            "- DETAILED BACKGROUNDS: Include room architecture (doorways, curtains, vanity tables, flickering candles, wall sconces, mirrors, bokeh light).\n"
+            "- EXPRESSIVE CHARACTERS (NOT plain circles/blobs): Draw proper faces (eyes, eyebrows, expression), distinct hairstyles, neck, clothing/collars/sarees, and articulated jointed arms/hands/fingers inside `<g>` groups.\n"
+            "- MULTI-PART MOTION: Animate individual body parts & props using `<animateTransform>` / `<animate>` (e.g., head glance, breathing, swinging arm/wrist, ticking watch hands, opening box lid, shimmering jewelry sparkles, swaying curtains).\n"
             f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `use_product_photo` (true when showing product close-up/unboxing/CTA), "
             "`bg_top`, `bg_bottom`, `accent` (#hex), and `sfx_label`.\n"
             "Keep `<svg>` clean and self-contained (no <script>, no external URLs, use unique gradient IDs per scene like `g0`, `g1`).\n"

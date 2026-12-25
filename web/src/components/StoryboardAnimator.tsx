@@ -142,43 +142,77 @@ export function StoryboardAnimator({
               return <circle key={p} cx={bx} cy={by} r={br} fill={cur.accent || '#f5c27b'} opacity={0.28 + 0.35 * Math.sin(elapsed * 3 + p)} />;
             })}
 
-            {/* Scene-specific 2D vector illustration */}
+            {/* Scene-specific detailed 2D articulated vector illustration */}
             {cur.motif === 'waiting_watch' && (
               <g>
-                {/* Warm doorway & velvet curtain */}
-                <rect x="24" y="40" width="312" height="520" rx="12" fill="none" stroke="url(#goldRim)" strokeWidth="1.5" opacity="0.35" />
-                <path d="M0,0 L88,0 Q66,260 96,640 L0,640 Z" fill="#3b0d22" opacity="0.82" />
-                <path d="M88,0 Q66,260 96,640" stroke="url(#goldRim)" strokeWidth="1.5" fill="none" opacity="0.5" />
-                {/* Husband silhouette */}
-                <circle cx="184" cy="205" r="36" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="2" />
-                <path d="M116,440 Q122,265 184,265 Q246,265 252,440 Z" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.95" />
-                {/* Raised wrist + animated ticking watch */}
-                <path d="M132,330 Q158,360 205,342" stroke="#0f172a" strokeWidth="22" strokeLinecap="round" fill="none" />
-                <circle cx="212" cy="338" r="24" fill="#1e293b" stroke="url(#goldRim)" strokeWidth="3" />
-                <circle cx="212" cy="338" r="18" fill="#0b132b" />
-                <line
-                  x1="212"
-                  y1="338"
-                  x2={212 + Math.cos(elapsed * 6 - Math.PI / 2) * 14}
-                  y2={338 + Math.sin(elapsed * 6 - Math.PI / 2) * 14}
-                  stroke="#fbbf24"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                />
-                <line x1="212" y1="338" x2="212" y2="326" stroke="#f8fafc" strokeWidth="2" strokeLinecap="round" />
+                {/* Detailed Hallway Background: wooden door, warm wall sconce, velvet drapes */}
+                <rect x="26" y="48" width="308" height="510" rx="8" fill="#181224" stroke="url(#goldRim)" strokeWidth="1.5" opacity="0.6" />
+                <rect x="210" y="95" width="98" height="390" rx="4" fill="#23162b" stroke="url(#goldRim)" strokeWidth="1" opacity="0.7" />
+                <circle cx="290" cy="295" r="5" fill="url(#goldRim)" />
+                {/* Wall sconce lamp with flickering glow */}
+                <circle cx="115" cy="140" r={28 + Math.sin(elapsed * 5) * 3} fill={cur.accent} opacity="0.18" />
+                <path d="M105,148 L125,148 L120,130 L110,130 Z" fill="#fde68a" opacity="0.85" />
+                <path d="M0,0 L78,0 Q56,260 88,640 L0,640 Z" fill="#3b0d22" opacity="0.9" />
+                <path d="M78,0 Q56,260 88,640" stroke="url(#goldRim)" strokeWidth="1.5" fill="none" opacity="0.55" />
+
+                {/* Husband with subtle breathing & head glance */}
+                <g transform={`translate(0, ${(Math.sin(elapsed * 2.2) * 2).toFixed(1)})`}>
+                  {/* Blazer torso + lapels + white collar */}
+                  <path d="M112,475 L124,295 Q182,272 242,295 L254,475 Z" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="1.2" />
+                  <polygon points="164,282 183,332 202,282" fill="#f1f5f9" />
+                  <polygon points="162,282 174,342 154,328" fill="#1e293b" />
+                  <polygon points="204,282 192,342 212,328" fill="#1e293b" />
+                  {/* Neck */}
+                  <rect x="171" y="255" width="24" height="30" rx="8" fill="#d49b78" />
+                  {/* Head + styled hair + beard + expressive eyes looking down at watch */}
+                  <g transform={`rotate(${(3 + Math.sin(elapsed * 2) * 2).toFixed(1)} 183 228)`}>
+                    <ellipse cx="183" cy="222" rx="31" ry="37" fill="#dba380" />
+                    {/* Styled hair */}
+                    <path d="M151,214 Q150,174 185,174 Q220,176 215,214 Q206,192 183,193 Q162,193 151,214 Z" fill="#18181b" />
+                    {/* Light trimmed beard & jawline */}
+                    <path d="M154,230 Q183,266 212,230 Q210,256 183,261 Q156,256 154,230 Z" fill="#27272a" opacity="0.72" />
+                    {/* Eyebrows & eyes glancing down-right */}
+                    <path d="M166,210 Q173,207 179,210" stroke="#18181b" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+                    <path d="M189,210 Q196,207 202,210" stroke="#18181b" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+                    <circle cx="174" cy="218" r="2.6" fill="#0f172a" />
+                    <circle cx="196" cy="218" r="2.6" fill="#0f172a" />
+                    <path d="M177,242 Q184,244 191,241" stroke="#8c543e" strokeWidth="2" fill="none" strokeLinecap="round" />
+                  </g>
+                  {/* Articulated arm checking watch */}
+                  <g transform={`rotate(${(Math.sin(elapsed * 2.6) * 2.5).toFixed(1)} 132 308)`}>
+                    <path d="M128,308 L142,364 L198,348" stroke="#162038" strokeWidth="22" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                    {/* Hand */}
+                    <ellipse cx="206" cy="346" rx="11" ry="8" fill="#dba380" />
+                    {/* Watch face + ticking hand */}
+                    <circle cx="192" cy="349" r="18" fill="#0b132b" stroke="url(#goldRim)" strokeWidth="2.8" />
+                    <line
+                      x1="192"
+                      y1="349"
+                      x2={192 + Math.cos(elapsed * 6 - Math.PI / 2) * 11}
+                      y2={349 + Math.sin(elapsed * 6 - Math.PI / 2) * 11}
+                      stroke="#fbbf24"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                    />
+                    <line x1="192" y1="349" x2="192" y2="339" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+                  </g>
+                </g>
               </g>
             )}
 
             {cur.motif === 'velvet_box_open' && (
               <g>
-                {/* Dressing table reflection */}
-                <ellipse cx="180" cy="445" rx="145" ry="26" fill="#000" opacity="0.35" />
-                {/* Velvet box base + gold clasp */}
+                {/* Vanity table surface + candle with flickering flame */}
+                <rect x="0" y="410" width="360" height="230" fill="#1a1120" />
+                <line x1="0" y1="410" x2="360" y2="410" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.45" />
+                <rect x="44" y="348" width="24" height="62" rx="4" fill="#fef3c7" opacity="0.88" />
+                <ellipse cx="56" cy={334 + Math.sin(elapsed * 9) * 1.5} rx="6" ry="11" fill="#fbbf24" />
+                <circle cx="56" cy="334" r={24 + Math.sin(elapsed * 8) * 4} fill="#fbbf24" opacity="0.22" />
+                {/* Velvet box base + satin cushion + gold clasp */}
+                <ellipse cx="180" cy="448" rx="125" ry="20" fill="#000" opacity="0.4" />
                 <rect x="76" y="340" width="208" height="92" rx="16" fill="#3b0d22" stroke="url(#goldRim)" strokeWidth="2.5" />
                 <rect x="166" y="340" width="28" height="10" rx="3" fill="url(#goldRim)" />
-                {/* Inner golden light beam */}
-                <polygon points="100,340 260,340 295,180 65,180" fill="url(#warmGlow)" opacity={0.35 + ease * 0.45} />
-                {/* Opening lid */}
+                <polygon points="100,340 260,340 295,175 65,175" fill="url(#warmGlow)" opacity={0.35 + ease * 0.45} />
                 <g transform={`translate(180, 340) rotate(${-12 - ease * 64}) translate(-180, -340)`}>
                   <rect x="76" y="270" width="208" height="70" rx="16" fill="#521230" stroke="url(#goldRim)" strokeWidth="2.5" />
                 </g>
@@ -187,44 +221,79 @@ export function StoryboardAnimator({
 
             {(cur.motif === 'earring_wear' || cur.motif === 'mirror_touch') && (
               <g>
+                {/* Bedroom vanity background + warm table lamp */}
+                <rect x="0" y="455" width="360" height="185" fill="#181020" />
+                <circle cx="48" cy="380" r={30 + Math.sin(elapsed * 4) * 3} fill="#fbbf24" opacity="0.18" />
+                <rect x="40" y="410" width="16" height="45" rx="3" fill="url(#goldRim)" opacity="0.65" />
                 {/* Ornate illuminated vanity mirror */}
-                <ellipse cx="180" cy="285" rx="116" ry="160" fill="rgba(255,248,235,0.07)" stroke="url(#goldRim)" strokeWidth="5" />
-                <ellipse cx="180" cy="285" rx="104" ry="148" fill="none" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.65" />
-                {/* Diagonal mirror glass sheen */}
-                <line x1="115" y1="200" x2="155" y2="160" stroke="#fff" strokeWidth="3" strokeLinecap="round" opacity="0.22" />
-                <line x1="115" y1="225" x2="175" y2="165" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.16" />
-                {/* Woman silhouette + glowing earring */}
-                <circle cx="180" cy="252" r="38" fill="#1e293b" stroke="url(#goldRim)" strokeWidth="1.5" />
-                <path d="M120,432 Q128,312 180,312 Q232,312 240,432 Z" fill="#1e293b" />
-                {/* Twinkling 4-point star sparkle on earring */}
-                <circle cx="218" cy="266" r={6 + Math.sin(elapsed * 5) * 1.8} fill="#fbbf24" opacity="0.9" />
-                <path
-                  d={`M218,${250 - Math.sin(elapsed * 4) * 3} L221,263 L234,266 L221,269 L218,${282 + Math.sin(elapsed * 4) * 3} L215,269 L202,266 L215,263 Z`}
-                  fill="#fffbeb"
-                />
-                {/* Animated hand gently touching ear */}
-                <path
-                  d={`M258,392 Q242,${332 - ease * 18} 224,${278 - ease * 6}`}
-                  stroke="#d6a582"
-                  strokeWidth="12"
-                  strokeLinecap="round"
-                  fill="none"
-                />
+                <ellipse cx="176" cy="278" rx="118" ry="164" fill="rgba(255,248,235,0.07)" stroke="url(#goldRim)" strokeWidth="5" />
+                <ellipse cx="176" cy="278" rx="106" ry="152" fill="none" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.65" />
+                <line x1="110" y1="192" x2="152" y2="150" stroke="#fff" strokeWidth="3" strokeLinecap="round" opacity="0.22" />
+                <line x1="110" y1="218" x2="172" y2="156" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.16" />
+
+                {/* Woman with detailed hair, face, festive attire, earring & articulated hand */}
+                <g transform={`translate(0, ${(Math.sin(elapsed * 2) * 1.8).toFixed(1)})`}>
+                  {/* Back hair bun & flowing hair */}
+                  <circle cx="145" cy="222" r="24" fill="#18181b" />
+                  <path d="M138,236 Q134,305 148,332 L212,332 Q222,295 214,235 Z" fill="#18181b" />
+                  {/* Saree / festive blouse */}
+                  <path d="M114,436 Q124,316 178,316 Q232,316 242,436 Z" fill="#6b1d3a" stroke="url(#goldRim)" strokeWidth="1.5" />
+                  <path d="M132,330 Q178,395 224,335" stroke="url(#goldRim)" strokeWidth="3" fill="none" opacity="0.8" />
+                  {/* Neck */}
+                  <rect x="167" y="280" width="22" height="40" rx="8" fill="#dfb08e" />
+                  {/* Face */}
+                  <ellipse cx="178" cy="246" rx="29" ry="35" fill="#e6b898" />
+                  {/* Front hair sweep */}
+                  <path d="M148,240 Q150,202 182,204 Q212,206 208,242 Q196,218 176,220 Q158,222 148,240 Z" fill="#18181b" />
+                  {/* Eyes, brows, soft smile */}
+                  <path d="M162,238 Q169,235 174,238" stroke="#18181b" strokeWidth="1.8" fill="none" />
+                  <path d="M185,238 Q191,235 197,238" stroke="#18181b" strokeWidth="1.8" fill="none" />
+                  <circle cx="169" cy="244" r="2.3" fill="#0f172a" />
+                  <circle cx="191" cy="244" r="2.3" fill="#0f172a" />
+                  <path d="M172,264 Q179,269 187,264" stroke="#b55d5d" strokeWidth="2" fill="none" strokeLinecap="round" />
+                  {/* Glowing drop earring on ear */}
+                  <circle cx="209" cy="256" r="5" fill="url(#goldRim)" />
+                  <circle cx="209" cy="264" r="4" fill="#fbbf24" />
+                  <path
+                    d={`M209,${244 - Math.sin(elapsed * 4) * 2.5} L211,256 L223,258 L211,260 L209,${272 + Math.sin(elapsed * 4) * 2.5} L207,260 L195,258 L207,256 Z`}
+                    fill="#fffbeb"
+                  />
+                  {/* Articulated arm + forearm + fingers gently reaching to touch earring */}
+                  <g transform={`rotate(${(-8 + ease * 8).toFixed(1)} 232 348)`}>
+                    <path d="M228,348 L252,334 L224,274" stroke="#e6b898" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                    <circle cx="222" cy="268" r="5.5" fill="#e6b898" />
+                  </g>
+                </g>
               </g>
             )}
 
             {(cur.motif === 'walking_out' || cur.motif === 'couple_smile') && (
               <g>
-                {/* Warm arched doorway */}
-                <path d="M84,530 L84,168 Q180,88 276,168 L276,530" fill="rgba(229,169,103,0.14)" stroke="url(#goldRim)" strokeWidth="2.5" />
-                <g transform={`translate(${cur.motif === 'walking_out' ? -28 + ease * 44 : 0}, 0)`}>
-                  <circle cx="150" cy="248" r="28" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="1.5" />
-                  <path d="M106,455 Q114,295 150,295 Q186,295 194,455 Z" fill="#0f172a" />
+                {/* Warm arched doorway + floor perspective */}
+                <path d="M78,535 L78,162 Q180,80 282,162 L282,535" fill="rgba(229,169,103,0.14)" stroke="url(#goldRim)" strokeWidth="2.5" />
+                <line x1="20" y1="535" x2="340" y2="535" stroke="url(#goldRim)" strokeWidth="1.2" opacity="0.4" />
+                {/* Wife walking / standing gracefully */}
+                <g transform={`translate(${cur.motif === 'walking_out' ? -28 + ease * 46 : -6}, ${(cur.motif === 'walking_out' ? Math.abs(Math.sin(elapsed * 7)) * -4 : 0).toFixed(1)})`}>
+                  <circle cx="148" cy="222" r="24" fill="#18181b" />
+                  <ellipse cx="152" cy="224" rx="20" ry="25" fill="#e6b898" />
+                  <path d="M132,216 Q152,196 172,218" fill="#18181b" />
+                  <path d="M114,475 L128,262 Q152,250 176,262 L192,475 Z" fill="#6b1d3a" stroke="url(#goldRim)" strokeWidth="1.5" />
+                  {/* Swaying arm */}
+                  <path
+                    d={`M128,280 Q116,330 ${126 + Math.sin(elapsed * 5) * 8},368`}
+                    stroke="#e6b898"
+                    strokeWidth="9"
+                    strokeLinecap="round"
+                    fill="none"
+                  />
                 </g>
                 {cur.motif === 'couple_smile' && (
-                  <g transform={`translate(${22 - ease * 18}, 0)`}>
-                    <circle cx="222" cy="234" r="30" fill="#1e293b" stroke="url(#goldRim)" strokeWidth="1.5" />
-                    <path d="M176,455 Q184,280 222,280 Q260,280 268,455 Z" fill="#1e293b" />
+                  <g transform={`translate(${18 - ease * 14}, 0)`}>
+                    <ellipse cx="222" cy="214" rx="22" ry="27" fill="#dba380" />
+                    <path d="M200,206 Q222,182 244,206" fill="#18181b" />
+                    {/* Warm smile */}
+                    <path d="M214,228 Q222,235 230,228" stroke="#8c543e" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+                    <path d="M184,475 L194,254 Q222,240 250,254 L260,475 Z" fill="#0f172a" stroke="url(#goldRim)" strokeWidth="1.2" />
                   </g>
                 )}
               </g>
