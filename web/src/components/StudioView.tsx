@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, apiUrl, jsonReq } from '../api';
 import type { JobStatus, Me, Order, Photo, Product, Project, StoryState } from '../types';
+import { StoryboardAnimator, type AnimFrame } from './StoryboardAnimator';
 
 export function StudioView({
   me,
@@ -27,6 +28,7 @@ export function StudioView({
   const [chatMsg, setChatMsg] = useState('');
   const [pixelJob, setPixelJob] = useState<JobStatus>({ state: 'none' });
   const [pixelVersion, setPixelVersion] = useState(0);
+  const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; frames: AnimFrame[] } | null>(null);
   const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -147,11 +149,24 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
+      const anim = await api<{ product_id: string | null; photo_ids: string[]; frames: AnimFrame[] }>(`/projects/${project.id}/preview-2d`, { method: 'POST' });
+      setAnim2d(anim);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not render 2D animated preview');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function renderMp4Preview() {
+    setBusy(true);
+    setNotice('');
+    try {
       const res = await api<JobStatus>(`/projects/${project.id}/pixel-preview`, { method: 'POST' });
       setPixelJob(res);
       if (res.state === 'done') setPixelVersion((v) => v + 1);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not render pixel preview');
+      setNotice(e instanceof Error ? e.message : 'Could not render MP4 preview');
     } finally {
       setBusy(false);
     }
@@ -363,12 +378,19 @@ export function StudioView({
                 })}
 
                 <div className="controls">
-                  <button className="primary" disabled={busy || ['queued', 'running'].includes(pixelJob.state)} onClick={applyPixelChanges}>
+                  <button className="primary" disabled={busy} onClick={applyPixelChanges}>
+                    {busy ? 'Building 2D Animation…' : 'Preview 2D Animated Storyboard'}
+                  </button>
+                  <button className="secondary" disabled={busy || ['queued', 'running'].includes(pixelJob.state)} onClick={renderMp4Preview}>
                     {['queued', 'running'].includes(pixelJob.state)
-                      ? 'Rendering Pixel Preview…'
-                      : `Apply Changes (${me.tier === 'premium' ? 'Colored' : 'B&W'} Pixel Preview)`}
+                      ? 'Exporting MP4…'
+                      : `Export ${me.tier === 'premium' ? 'Color' : 'B&W'} MP4`}
                   </button>
                 </div>
+
+                {anim2d && anim2d.frames.length > 0 && (
+                  <StoryboardAnimator productId={anim2d.product_id} photoIds={anim2d.photo_ids} frames={anim2d.frames} />
+                )}
 
                 {pixelJob.state === 'done' && (
                   <video className="video-box" controls loop autoPlay muted src={`${apiUrl(`/projects/${project.id}/pixel-preview/video`)}?v=${pixelVersion}`} />

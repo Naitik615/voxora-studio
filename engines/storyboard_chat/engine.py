@@ -411,3 +411,82 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         "music_style": str(res.get("music_style", ""))[:300],
         "scenes": scenes,
     }
+
+
+def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") -> list[dict[str, Any]]:
+    """Convert storyboard scenes into structured 2D vector animation keyframes for interactive preview."""
+    scenes = storyboard.get("scenes") or []
+    motifs = ("waiting_watch", "velvet_box_open", "jewelry_macro", "earring_wear", "mirror_touch", "walking_out", "couple_smile", "boutique_cta")
+    cameras = ("push_in", "pull_out", "pan_left", "pan_right", "rack_focus")
+
+    def _heuristic_motif(sc: dict[str, Any], idx: int) -> str:
+        blob = f"{sc.get('title','')} {sc.get('visual','')} {sc.get('camera','')}".lower()
+        if idx == len(scenes) - 1 or any(w in blob for w in ("cta", "visit", "boutique", "logo", "shop")):
+            return "boutique_cta"
+        if any(w in blob for w in ("watch", "husband", "waiting", "late")):
+            return "waiting_watch" if "smile" not in blob and "reaction" not in blob else "couple_smile"
+        if any(w in blob for w in ("box", "unbox", "velvet box", "open")):
+            return "velvet_box_open"
+        if any(w in blob for w in ("mirror", "reflection", "touch")):
+            return "mirror_touch"
+        if any(w in blob for w in ("earlobe", "placing", "wearing", "adorn")):
+            return "earring_wear"
+        if any(w in blob for w in ("walk", "hallway", "approach", "entrance")):
+            return "walking_out"
+        if any(w in blob for w in ("couple", "together", "reunited", "smile", "reaction")):
+            return "couple_smile"
+        return "jewelry_macro"
+
+    fallback = [
+        {
+            "title": str(sc.get("title", f"Scene {i+1}"))[:60],
+            "seconds": max(1, min(30, int(float(sc.get("seconds", 3))))),
+            "motif": _heuristic_motif(sc, i),
+            "camera_motion": cameras[i % len(cameras)],
+            "use_product_photo": _heuristic_motif(sc, i) in ("velvet_box_open", "jewelry_macro", "boutique_cta"),
+            "text": str(sc.get("on_screen_text") or "").strip()[:80],
+            "sfx_label": str(sc.get("sfx") or "").strip()[:48],
+            "bg_top": "#131b2e",
+            "bg_bottom": "#2b1e2e",
+            "accent": "#e5a967",
+        }
+        for i, sc in enumerate(scenes[:12])
+    ]
+
+    if not setting("VELONA_API_KEY") or not scenes:
+        return fallback
+
+    try:
+        raw = _complete(
+            "Map each storyboard scene to a 2D animated preview keyframe.\n"
+            f"Allowed `motif`: {', '.join(motifs)}.\n"
+            f"Allowed `camera_motion`: {', '.join(cameras)}.\n"
+            "Set `use_product_photo: true` when the scene shows the product close-up, unboxing, or final CTA.\n"
+            "Pick rich atmospheric hex colors (`bg_top`, `bg_bottom`, `accent`) matching the scene's lighting.\n"
+            "Return ONLY valid JSON: "
+            '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str}]}.',
+            [{"role": "user", "content": json.dumps({"product": product_name, "scenes": scenes}, ensure_ascii=False)}],
+            1400,
+            model=setting("VELONA_MODEL", "google/gemini-2.5-flash-lite"),
+        )
+        res = _parse_json(raw)
+        ai_frames = res.get("frames") if isinstance(res, dict) else None
+        if isinstance(ai_frames, list) and len(ai_frames) == len(fallback):
+            for i, f in enumerate(ai_frames):
+                if not isinstance(f, dict):
+                    continue
+                if f.get("motif") in motifs:
+                    fallback[i]["motif"] = f["motif"]
+                if f.get("camera_motion") in cameras:
+                    fallback[i]["camera_motion"] = f["camera_motion"]
+                if "use_product_photo" in f:
+                    fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
+                for ck in ("bg_top", "bg_bottom", "accent"):
+                    v = str(f.get(ck) or "")
+                    if v.startswith("#") and len(v) in (4, 7):
+                        fallback[i][ck] = v
+                if f.get("sfx_label"):
+                    fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
+    except Exception:
+        pass
+    return fallback

@@ -267,3 +267,37 @@ def pixel_preview_video(pid: UUID, uid: UUID = Depends(current_user)):
     if not storage.exists(key):
         raise HTTPException(404, "Click Apply Changes to render pixel preview.")
     return FileResponse(storage.get_path(key), media_type="video/mp4")
+
+
+@router.post("/projects/{pid}/preview-2d")
+def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
+    """Return structured 2D animated storyboard keyframes + product photo URLs for the interactive player."""
+    from engines.storyboard_chat.engine import build_2d_animation_plan
+
+    with db() as c:
+        proj = require_project(c, pid, uid)
+        board_row = c.execute(
+            "SELECT storyboard_hash, content FROM voxora_v2.storyboards WHERE project_id=%s",
+            (pid,),
+        ).fetchone()
+        if not board_row:
+            raise HTTPException(409, "Generate a storyboard first.")
+        prod_name = ""
+        photo_ids: list[str] = []
+        if proj[2]:
+            pr = c.execute("SELECT name FROM voxora_v2.products WHERE id=%s", (proj[2],)).fetchone()
+            prod_name = pr[0] if pr else ""
+            photo_ids = [
+                str(r[0])
+                for r in c.execute(
+                    "SELECT id FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at LIMIT 8",
+                    (proj[2],),
+                ).fetchall()
+            ]
+    frames = build_2d_animation_plan(board_row[1], prod_name)
+    return {
+        "storyboard_hash": board_row[0],
+        "product_id": str(proj[2]) if proj[2] else None,
+        "photo_ids": photo_ids,
+        "frames": frames,
+    }
