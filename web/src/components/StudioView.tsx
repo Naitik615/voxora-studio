@@ -27,6 +27,7 @@ export function StudioView({
   const [goal, setGoal] = useState('');
   const [chatMsg, setChatMsg] = useState('');
   const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] } | null>(null);
+  const [animBusy, setAnimBusy] = useState(false);
   const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -132,15 +133,33 @@ export function StudioView({
   }
 
   async function applyPixelChanges() {
-    setBusy(true);
+    setAnimBusy(true);
     setNotice('');
     try {
-      const anim = await api<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] }>(`/projects/${project.id}/preview-2d`, { method: 'POST' });
-      setAnim2d(anim);
+      let res = await api<{ state?: string; error?: string; product_id?: string | null; photo_ids?: string[]; has_model?: boolean; frames?: AnimFrame[] }>(
+        `/projects/${project.id}/preview-2d`,
+        { method: 'POST' },
+      );
+      if (res.state === 'done' && res.frames) {
+        setAnim2d({ product_id: res.product_id ?? null, photo_ids: res.photo_ids ?? [], has_model: res.has_model, frames: res.frames });
+        return;
+      }
+      for (let i = 0; i < 65; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        res = await api(`/projects/${project.id}/preview-2d/status`);
+        if (res.state === 'done' && res.frames) {
+          setAnim2d({ product_id: res.product_id ?? null, photo_ids: res.photo_ids ?? [], has_model: res.has_model, frames: res.frames });
+          return;
+        }
+        if (res.state === 'failed') {
+          throw new Error(res.error || 'Could not build 2D animation');
+        }
+      }
+      throw new Error('2D animation is taking longer than expected. Please retry in a moment.');
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not render 2D animated preview');
     } finally {
-      setBusy(false);
+      setAnimBusy(false);
     }
   }
 
@@ -350,8 +369,8 @@ export function StudioView({
                 })}
 
                 <div className="controls">
-                  <button className="primary" disabled={busy} onClick={applyPixelChanges}>
-                    {busy ? 'Building 2D Animation…' : 'Preview 2D Animated Storyboard'}
+                  <button className="primary" disabled={busy || animBusy} onClick={applyPixelChanges}>
+                    {animBusy ? 'Crafting 2D Animation…' : 'Preview 2D Animated Storyboard'}
                   </button>
                 </div>
 

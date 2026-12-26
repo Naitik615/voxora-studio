@@ -14,13 +14,17 @@ from gateway.core.config import setting
 REQUIRED_SLOTS = ("video_type", "duration", "theme", "audience", "goal", "key_angles", "cta")
 
 
-def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None, timeout: float = 45.0) -> str:
+def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None, timeout: float = 45.0, models: list[str] | None = None) -> str:
     key = setting("VELONA_API_KEY")
     if not key:
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
-    chosen = model or setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
     fallback = setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
-    for candidate in ([chosen, fallback] if chosen != fallback else [chosen]):
+    if models:
+        candidates = list(dict.fromkeys([*models, fallback]))
+    else:
+        chosen = model or fallback
+        candidates = [chosen, fallback] if chosen != fallback else [chosen]
+    for candidate in candidates:
         req = {
             "model": candidate,
             "messages": [{"role": "system", "content": system}] + messages,
@@ -42,7 +46,7 @@ def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: 
                     raise ValueError("Empty AI response")
                 return content.strip()
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            if candidate != fallback:
+            if candidate != candidates[-1]:
                 continue
             raise HTTPException(502, "Velona could not complete this request. Please retry.") from exc
     raise HTTPException(502, "Velona could not complete this request. Please retry.")
@@ -474,24 +478,27 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
         return fallback
 
     try:
-        creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
+        anim_model = setting("VELONA_ANIMATION_MODEL", "anthropic/claude-sonnet-4")
         raw = _complete(
             "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
-            "For EACH storyboard scene, design a rich, detailed 2D animated `<svg viewBox=\"0 0 360 640\">` illustration:\n"
-            "- CHARACTER & PALETTE CONSISTENCY (CRITICAL): Keep the exact same character appearance across every scene "
-            "(e.g., same hair color/style, skin tone, husband's navy blazer `#0f172a` & trimmed beard, wife's burgundy festive attire `#6b1d3a` & hair bun, and consistent warm candlelit palette `bg_top`/`bg_bottom`/`accent`).\n"
-            "- DETAILED BACKGROUNDS: Include room architecture (doorways, curtains, vanity tables, flickering candles, wall sconces, mirrors, bokeh light).\n"
-            "- EXPRESSIVE CHARACTERS (NOT plain circles/blobs): Draw proper faces (eyes, eyebrows, expression), distinct hairstyles, neck, clothing/collars/sarees, and articulated jointed arms/hands/fingers inside `<g>` groups.\n"
-            "- MULTI-PART MOTION: Animate individual body parts & props using `<animateTransform>` / `<animate>` (e.g., head glance, breathing, swinging arm/wrist, ticking watch hands, opening box lid, shimmering jewelry sparkles, swaying curtains).\n"
-            f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `use_product_photo` (true when showing product close-up/unboxing/CTA), "
-            "`bg_top`, `bg_bottom`, `accent` (#hex), `sfx_label`, `sfx_cue` (`tick|click|shimmer|chime|none`), `narration` (short 1-line voiceover for key scenes or \"\" if silent), and `voice_gender` (`female|male`).\n"
-            "Keep `<svg>` clean and self-contained (no <script>, no external URLs, use unique gradient IDs per scene like `g0`, `g1`).\n"
+            "For EACH storyboard scene, design a rich, anatomically accurate, smooth 2D animated `<svg viewBox=\"0 0 360 640\">` illustration:\n"
+            "1. CHARACTER & PALETTE CONSISTENCY: Lock the exact same character design across every scene "
+            "(same skin tone `#dba380`, hair color `#18181b`, husband's navy blazer `#0f172a` & trimmed beard, wife's burgundy attire `#6b1d3a` & hair bun, and warm candlelit palette `bg_top`/`bg_bottom`/`accent`).\n"
+            "2. DETAILED LAYERED BACKGROUNDS: Room architecture (doorways, velvet drapes, vanity table, mirror frame, flickering candles, wall sconces, bokeh lights).\n"
+            "3. ARTICULATED CHARACTERS (NO disconnected/floating parts): Nest head, neck, torso, upper arm, forearm, and hand inside connected `<g>` groups. Include expressive eyes, eyebrows, nose/mouth, and hair.\n"
+            "4. STRICT SVG MOTION MATH (CRITICAL — NO WRONG MOVEMENTS):\n"
+            "   - EVERY `<animateTransform type=\"rotate\">` MUST include the 3-value pivot `cx cy` matching the actual joint/hinge (e.g. `values=\"-4 132 308; 5 132 308; -4 132 308\"`). NEVER omit `cx cy` or rotate around `(0,0)`!\n"
+            "   - Keep amplitudes natural and subtle: breathing `translate(0,0)` to `translate(0,-3)`, head/arm gestures `±4°` to `±10°`, smooth `dur=\"2.4s\"` with `calcMode=\"spline\" keySplines=\"0.42 0 0.58 1;0.42 0 0.58 1\" keyTimes=\"0;0.5;1\" repeatCount=\"indefinite\"`.\n"
+            "   - Match the exact action of each scene (e.g. checking wristwatch, opening velvet box lid from back hinge, placing earring near ear, mirror reflection touch, walking smoothly).\n"
+            "5. CENTER SAFE ZONE FOR PRODUCT: Set `use_product_photo: true` ONLY on close-up jewelry, open velvet box reveal, or final CTA scenes; on those scenes keep the center `(x: 75..285, y: 150..410)` clear as an ornate pedestal/halo frame so the real product card fits cleanly without overlapping faces.\n"
+            f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `bg_top`, `bg_bottom`, `accent` (#hex), `sfx_label`, `sfx_cue` (`tick|click|shimmer|chime|none`), `narration` (short 1-line voiceover for key scenes or \"\" if silent), and `voice_gender` (`female|male`).\n"
+            "Keep `<svg>` clean and self-contained (no <script>, no external URLs, unique gradient IDs per scene like `s0g1`, `s1g1`).\n"
             "Return ONLY valid JSON: "
             '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"sfx_cue":str,"narration":str,"voice_gender":str,"svg_markup":str}]}.',
             [{"role": "user", "content": json.dumps({"product": product_name, "color_lighting": storyboard.get("color_lighting", ""), "scenes": scenes}, ensure_ascii=False)}],
-            2800,
-            model=creative_model,
-            timeout=20.0,
+            8000,
+            models=[anim_model, "anthropic/claude-3.7-sonnet", "google/gemini-2.5-pro", "google/gemini-2.5-flash"],
+            timeout=75.0,
         )
         res = _parse_json(raw)
         ai_frames = res.get("frames") if isinstance(res, dict) else None

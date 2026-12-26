@@ -269,12 +269,7 @@ def pixel_preview_video(pid: UUID, uid: UUID = Depends(current_user)):
     return FileResponse(storage.get_path(key), media_type="video/mp4")
 
 
-@router.post("/projects/{pid}/preview-2d")
-def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
-    """Return structured 2D animated storyboard keyframes + product photo URLs for the interactive player."""
-    import json
-    from engines.storyboard_chat.engine import build_2d_animation_plan
-
+def _anim2d_context(pid: UUID, uid: UUID) -> tuple[str, dict, str, list[str], bool]:
     with db() as c:
         proj = require_project(c, pid, uid)
         board_row = c.execute(
@@ -297,24 +292,57 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
                 ).fetchall()
             ]
             has_model = c.execute("SELECT 1 FROM voxora_v2.product_models WHERE product_id=%s", (proj[2],)).fetchone() is not None
+    return board_row[0], board_row[1], str(proj[2]) if proj[2] else "", photo_ids, has_model, prod_name
 
-    cache_key = f"cache/anim2d/{pid}/{board_row[0]}.json"
-    frames = None
+
+@router.post("/projects/{pid}/preview-2d")
+def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
+    """Queue or return cached 2D animated storyboard keyframes (avoids HTTP proxy timeouts)."""
+    from engines.storyboard_chat.engine import build_2d_animation_plan
+
+    board_hash, board, prod_id, photo_ids, has_model, prod_name = _anim2d_context(pid, uid)
+    cache_key = f"cache/anim2d/{pid}/{board_hash}_v2.json"
     if storage.exists(cache_key):
         try:
             frames = json.loads(storage.get_path(cache_key).read_text(encoding="utf-8"))
-        except Exception:
-            frames = None
-    if not isinstance(frames, list) or not frames:
-        frames = build_2d_animation_plan(board_row[1], prod_name)
-        try:
-            storage.save_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
+            if isinstance(frames, list) and frames:
+                return {
+                    "state": "done",
+                    "cached": True,
+                    "storyboard_hash": board_hash,
+                    "product_id": prod_id or None,
+                    "photo_ids": photo_ids,
+                    "has_model": has_model,
+                    "frames": frames,
+                }
         except Exception:
             pass
-    return {
-        "storyboard_hash": board_row[0],
-        "product_id": str(proj[2]) if proj[2] else None,
-        "photo_ids": photo_ids,
-        "has_model": has_model,
-        "frames": frames,
-    }
+
+    def _run(_job_id: UUID, _payload: dict) -> dict:
+        frames = build_2d_animation_plan(board, prod_name)
+        storage.save_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
+        return {"hash": board_hash, "count": len(frames)}
+
+    job_id = jobs.enqueue("anim_2d", pid, uid, {"hash": board_hash}, _run)
+    return {"job_id": str(job_id), "state": "queued", "cached": False}
+
+
+@router.get("/projects/{pid}/preview-2d/status")
+def get_2d_animated_preview_status(pid: UUID, uid: UUID = Depends(current_user)):
+    board_hash, _board, prod_id, photo_ids, has_model, _prod_name = _anim2d_context(pid, uid)
+    cache_key = f"cache/anim2d/{pid}/{board_hash}_v2.json"
+    if storage.exists(cache_key):
+        try:
+            frames = json.loads(storage.get_path(cache_key).read_text(encoding="utf-8"))
+            if isinstance(frames, list) and frames:
+                return {
+                    "state": "done",
+                    "storyboard_hash": board_hash,
+                    "product_id": prod_id or None,
+                    "photo_ids": photo_ids,
+                    "has_model": has_model,
+                    "frames": frames,
+                }
+        except Exception:
+            pass
+    return jobs.latest_job("anim_2d", pid) or {"state": "none"}
