@@ -14,7 +14,7 @@ from gateway.core.config import setting
 REQUIRED_SLOTS = ("video_type", "duration", "theme", "audience", "goal", "key_angles", "cta")
 
 
-def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None) -> str:
+def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None, timeout: float = 45.0) -> str:
     key = setting("VELONA_API_KEY")
     if not key:
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
@@ -28,7 +28,7 @@ def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: 
             "max_tokens": max_tokens,
         }
         try:
-            with httpx.Client(timeout=85) as client:
+            with httpx.Client(timeout=timeout) as client:
                 r = client.post(
                     "https://velona.in/v1/chat/completions",
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -489,8 +489,9 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
             "Return ONLY valid JSON: "
             '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"sfx_cue":str,"narration":str,"voice_gender":str,"svg_markup":str}]}.',
             [{"role": "user", "content": json.dumps({"product": product_name, "color_lighting": storyboard.get("color_lighting", ""), "scenes": scenes}, ensure_ascii=False)}],
-            4096,
+            2800,
             model=creative_model,
+            timeout=20.0,
         )
         res = _parse_json(raw)
         ai_frames = res.get("frames") if isinstance(res, dict) else None

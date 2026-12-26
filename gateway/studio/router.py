@@ -272,6 +272,7 @@ def pixel_preview_video(pid: UUID, uid: UUID = Depends(current_user)):
 @router.post("/projects/{pid}/preview-2d")
 def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
     """Return structured 2D animated storyboard keyframes + product photo URLs for the interactive player."""
+    import json
     from engines.storyboard_chat.engine import build_2d_animation_plan
 
     with db() as c:
@@ -296,7 +297,20 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
                 ).fetchall()
             ]
             has_model = c.execute("SELECT 1 FROM voxora_v2.product_models WHERE product_id=%s", (proj[2],)).fetchone() is not None
-    frames = build_2d_animation_plan(board_row[1], prod_name)
+
+    cache_key = f"cache/anim2d/{pid}/{board_row[0]}.json"
+    frames = None
+    if storage.exists(cache_key):
+        try:
+            frames = json.loads(storage.get_path(cache_key).read_text(encoding="utf-8"))
+        except Exception:
+            frames = None
+    if not isinstance(frames, list) or not frames:
+        frames = build_2d_animation_plan(board_row[1], prod_name)
+        try:
+            storage.save_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
+        except Exception:
+            pass
     return {
         "storyboard_hash": board_row[0],
         "product_id": str(proj[2]) if proj[2] else None,

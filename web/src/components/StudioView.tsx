@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, apiUrl, jsonReq } from '../api';
-import type { JobStatus, Me, Order, Photo, Product, Project, StoryState } from '../types';
+import type { Me, Order, Photo, Product, Project, StoryState } from '../types';
 import { StoryboardAnimator, type AnimFrame } from './StoryboardAnimator';
 
 export function StudioView({
@@ -26,8 +26,6 @@ export function StudioView({
   const [audience, setAudience] = useState('');
   const [goal, setGoal] = useState('');
   const [chatMsg, setChatMsg] = useState('');
-  const [pixelJob, setPixelJob] = useState<JobStatus>({ state: 'none' });
-  const [pixelVersion, setPixelVersion] = useState(0);
   const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] } | null>(null);
   const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
   const [busy, setBusy] = useState(false);
@@ -46,8 +44,6 @@ export function StudioView({
         setAudience(s.brief.audience);
         setGoal(s.brief.goal);
       }
-      const px = await api<JobStatus>(`/projects/${project.id}/pixel-preview/status`).catch(() => ({ state: 'none' }));
-      setPixelJob(px);
     }
   }
 
@@ -63,18 +59,6 @@ export function StudioView({
   useEffect(() => {
     loadStudio();
   }, [project.id, verified]);
-
-  useEffect(() => {
-    if (!['queued', 'running'].includes(pixelJob.state)) return;
-    const t = setInterval(async () => {
-      const st = await api<JobStatus>(`/projects/${project.id}/pixel-preview/status`).catch(() => null);
-      if (st) {
-        setPixelJob(st);
-        if (st.state === 'done') setPixelVersion((v) => v + 1);
-      }
-    }, 1500);
-    return () => clearInterval(t);
-  }, [pixelJob.state, project.id]);
 
   useEffect(() => {
     if (!['queued', 'rendering'].includes(order.state)) return;
@@ -123,6 +107,7 @@ export function StudioView({
       setChatMsg('');
       if (turn.auto_generate) {
         await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
+        setAnim2d(null);
       }
       await loadStudio();
     } catch (e) {
@@ -137,6 +122,7 @@ export function StudioView({
     setNotice('');
     try {
       await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
+      setAnim2d(null);
       await loadStudio();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not generate storyboard');
@@ -153,20 +139,6 @@ export function StudioView({
       setAnim2d(anim);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not render 2D animated preview');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function renderMp4Preview() {
-    setBusy(true);
-    setNotice('');
-    try {
-      const res = await api<JobStatus>(`/projects/${project.id}/pixel-preview`, { method: 'POST' });
-      setPixelJob(res);
-      if (res.state === 'done') setPixelVersion((v) => v + 1);
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not render MP4 preview');
     } finally {
       setBusy(false);
     }
@@ -326,9 +298,9 @@ export function StudioView({
           </section>
 
           <section className="card">
-            <h2>Full Section — Pixel Preview & Billing</h2>
+            <h2>Storyboard Preview &amp; Billing</h2>
             {!story.storyboard ? (
-              <p>Complete the creative conversation to unlock your custom storyboard, pixel preview, and live bill.</p>
+              <p>Complete the creative conversation to unlock your custom storyboard, 2D animated preview, and live bill.</p>
             ) : (
               <>
                 <p>{story.storyboard.summary}</p>
@@ -381,19 +353,10 @@ export function StudioView({
                   <button className="primary" disabled={busy} onClick={applyPixelChanges}>
                     {busy ? 'Building 2D Animation…' : 'Preview 2D Animated Storyboard'}
                   </button>
-                  <button className="secondary" disabled={busy || ['queued', 'running'].includes(pixelJob.state)} onClick={renderMp4Preview}>
-                    {['queued', 'running'].includes(pixelJob.state)
-                      ? 'Exporting MP4…'
-                      : `Export ${me.tier === 'premium' ? 'Color' : 'B&W'} MP4`}
-                  </button>
                 </div>
 
                 {anim2d && anim2d.frames.length > 0 && (
                   <StoryboardAnimator productId={anim2d.product_id} photoIds={anim2d.photo_ids} hasModel={anim2d.has_model} frames={anim2d.frames} />
-                )}
-
-                {pixelJob.state === 'done' && (
-                  <video className="video-box" controls loop autoPlay muted src={`${apiUrl(`/projects/${project.id}/pixel-preview/video`)}?v=${pixelVersion}`} />
                 )}
 
                 <div className="bill-box">
