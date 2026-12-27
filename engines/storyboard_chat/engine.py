@@ -643,3 +643,13 @@ def build_2d_animation_plan(
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(_gen_scene, enumerate(scenes[: len(fallback)])))
     return fallback
+
+
+def build_2d_animation_scene(storyboard: dict[str, Any], product_name: str = "", scene_index: int = 0) -> dict[str, Any]:
+    """Generate a single 2D animated SVG frame via Claude for Mac Engine Server."""
+    scenes = storyboard.get("scenes") or []
+    if scene_index < 0 or scene_index >= min(12, len(scenes)):
+        raise HTTPException(422, f"Invalid scene_index {scene_index}.")
+    single_board = {**storyboard, "scenes": [scenes[scene_index]]}
+    frames = build_2d_animation_plan(single_board, product_name)
+    return frames[0]

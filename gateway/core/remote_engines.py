@@ -189,3 +189,50 @@ def run_parametric_3d(spec: dict[str, Any], target: Path) -> dict[str, Any]:
     staged.write_bytes(base64.b64decode(result["glb_base64"], validate=True))
     staged.replace(target)
     return result["info"]
+
+
+def run_anim_2d(
+    storyboard: dict[str, Any],
+    product_name: str = "",
+    on_progress: Any = None,
+) -> list[dict[str, Any]]:
+    base = _execution_url()
+    if not base:
+        from engines.storyboard_chat.engine import build_2d_animation_plan
+
+        return build_2d_animation_plan(storyboard, product_name, on_progress=on_progress)
+
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    scenes = (storyboard.get("scenes") or [])[:12]
+    total = len(scenes)
+    if not total:
+        raise RuntimeError("Storyboard has no scenes.")
+    results: list[dict[str, Any] | None] = [None] * total
+    done_lock = Lock()
+    done_count = 0
+    if on_progress:
+        on_progress(0, total, "Sending scenes to Mac Engine...")
+
+    def _call_scene(idx: int) -> None:
+        nonlocal done_count
+        with httpx.Client(timeout=180) as client:
+            r = client.post(
+                f"{base}/anim_2d/build_scene",
+                headers=_headers(),
+                json={"storyboard": storyboard, "product_name": product_name, "scene_index": idx},
+            )
+            if r.status_code >= 400:
+                detail = r.json().get("detail") if "application/json" in r.headers.get("content-type", "") else r.text
+                raise RuntimeError(detail or f"Mac Engine Server returned {r.status_code}")
+            frame = r.json()["frame"]
+        results[idx] = frame
+        if on_progress:
+            with done_lock:
+                done_count += 1
+                on_progress(done_count, total, str(frame.get("title") or f"Scene {idx + 1}"))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(_call_scene, range(total)))
+    return [r for r in results if r is not None]

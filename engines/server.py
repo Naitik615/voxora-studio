@@ -73,7 +73,7 @@ def health():
     return {
         "ok": True,
         "node": "mac_engine_server",
-        "engines": ["model_3d", "pixel_preview", "video_gen"],
+        "engines": ["model_3d", "pixel_preview", "anim_2d", "video_gen"],
         "model_3d_backend": "apple_realitykit",
         **local_capabilities(),
         "gpu_video_configured": bool(setting("GPU_URL") and setting("GPU_TOKEN")),
@@ -210,6 +210,20 @@ def api_procedural(body: ProceduralSpec):
 
 class ParametricIn(BaseModel):
     spec: dict[str, Any]
+
+
+class Anim2DSceneIn(BaseModel):
+    storyboard: dict[str, Any]
+    product_name: str = ""
+    scene_index: int = Field(ge=0, le=11)
+
+
+@app.post("/anim_2d/build_scene", dependencies=[Depends(require_token)])
+def api_anim_2d_scene(body: Anim2DSceneIn):
+    from engines.storyboard_chat.engine import build_2d_animation_scene
+
+    frame = build_2d_animation_scene(body.storyboard, body.product_name, body.scene_index)
+    return {"frame": frame}
 
 
 @app.post('/model_3d/parametric', dependencies=[Depends(require_token)])

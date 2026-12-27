@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from gateway.auth.router import current_user
-from gateway.core import jobs, storage
+from gateway.core import jobs, remote_engines, storage
 from gateway.core.config import int_setting, setting, test_mode
 from gateway.core.db import db
 from gateway.projects.router import require_project
@@ -297,9 +297,7 @@ def _anim2d_context(pid: UUID, uid: UUID) -> tuple[str, dict, str, list[str], bo
 
 @router.post("/projects/{pid}/preview-2d")
 def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
-    """Queue or return cached 2D animated storyboard keyframes (avoids HTTP proxy timeouts)."""
-    from engines.storyboard_chat.engine import build_2d_animation_plan
-
+    """Queue or return cached 2D animated storyboard keyframes via Mac Engine Server."""
     board_hash, board, prod_id, photo_ids, has_model, prod_name = _anim2d_context(pid, uid)
     cache_key = f"cache/anim2d/{pid}/{board_hash}_v4.json"
     if storage.exists(cache_key):
@@ -330,7 +328,7 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
             except Exception:
                 pass
 
-        frames = build_2d_animation_plan(board, prod_name, on_progress=_progress)
+        frames = remote_engines.run_anim_2d(board, prod_name, on_progress=_progress)
         storage.put_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
         return {"hash": board_hash, "count": len(frames), "completed": len(frames), "total": len(frames), "pct": 100}
 
