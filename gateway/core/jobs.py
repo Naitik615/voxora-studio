@@ -13,6 +13,7 @@ from .db import db
 _executors: dict[str, ThreadPoolExecutor] = {
     "model_3d": ThreadPoolExecutor(max_workers=2, thread_name_prefix="eng-3d"),
     "pixel_preview": ThreadPoolExecutor(max_workers=2, thread_name_prefix="eng-px"),
+    "anim_2d": ThreadPoolExecutor(max_workers=2, thread_name_prefix="eng-2d"),
     "video_gen": ThreadPoolExecutor(max_workers=1, thread_name_prefix="eng-vid"),
 }
 
