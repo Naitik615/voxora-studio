@@ -546,22 +546,14 @@ def build_2d_animation_plan(
 
     configured_anim = setting("VELONA_ANIMATION_MODEL", "")
     discovered = _discover_claude_models(key)
-    model_chain = list(
-        dict.fromkeys(
-            [
-                m
-                for m in [
-                    configured_anim,
-                    *discovered,
-                    "anthropic/claude-sonnet-4-5",
-                    "anthropic/claude-sonnet-4",
-                    "claude-sonnet-4-5",
-                    "claude-sonnet-4",
-                ]
-                if m
-            ]
-        )
-    )
+    if configured_anim:
+        model_chain = [configured_anim]
+    elif discovered:
+        model_chain = discovered[:2]
+    else:
+        model_chain = ["anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4"]
+    if on_progress:
+        on_progress(0, len(fallback), f"Starting {model_chain[0]}...")
     system_prompt = (
         "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
         "Generate ONE rich, anatomically accurate, smooth 2D animated `<svg viewBox=\"0 0 360 640\">` illustration for the given storyboard scene:\n"
@@ -648,6 +640,6 @@ def build_2d_animation_plan(
                     continue
                 raise last_exc
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(_gen_scene, enumerate(scenes[: len(fallback)])))
     return fallback
