@@ -195,6 +195,8 @@ def run_anim_2d(
     storyboard: dict[str, Any],
     product_name: str = "",
     on_progress: Any = None,
+    load_scene: Any = None,
+    save_scene: Any = None,
 ) -> list[dict[str, Any]]:
     base = _execution_url()
     if not base:
@@ -213,20 +215,26 @@ def run_anim_2d(
     done_lock = Lock()
     done_count = 0
     if on_progress:
-        on_progress(0, total, "Sending scenes to Mac Engine...")
+        on_progress(0, total, "Checking saved scenes & connecting to Mac Engine...")
 
     def _call_scene(idx: int) -> None:
         nonlocal done_count
-        with httpx.Client(timeout=180) as client:
-            r = client.post(
-                f"{base}/anim_2d/build_scene",
-                headers=_headers(),
-                json={"storyboard": storyboard, "product_name": product_name, "scene_index": idx},
-            )
-            if r.status_code >= 400:
-                detail = r.json().get("detail") if "application/json" in r.headers.get("content-type", "") else r.text
-                raise RuntimeError(detail or f"Mac Engine Server returned {r.status_code}")
-            frame = r.json()["frame"]
+        cached_frame = load_scene(idx) if load_scene else None
+        if isinstance(cached_frame, dict) and cached_frame.get("svg_markup"):
+            frame = cached_frame
+        else:
+            with httpx.Client(timeout=180) as client:
+                r = client.post(
+                    f"{base}/anim_2d/build_scene",
+                    headers=_headers(),
+                    json={"storyboard": storyboard, "product_name": product_name, "scene_index": idx},
+                )
+                if r.status_code >= 400:
+                    detail = r.json().get("detail") if "application/json" in r.headers.get("content-type", "") else r.text
+                    raise RuntimeError(detail or f"Mac Engine Server returned {r.status_code}")
+                frame = r.json()["frame"]
+            if save_scene:
+                save_scene(idx, frame)
         results[idx] = frame
         if on_progress:
             with done_lock:

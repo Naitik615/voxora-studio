@@ -328,7 +328,29 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
             except Exception:
                 pass
 
-        frames = remote_engines.run_anim_2d(board, prod_name, on_progress=_progress)
+        def _load_scene(idx: int) -> dict | None:
+            skey = f"cache/anim2d/{pid}/{board_hash}_s{idx}.json"
+            if not storage.exists(skey):
+                return None
+            try:
+                return json.loads(storage.get_path(skey).read_text(encoding="utf-8"))
+            except Exception:
+                return None
+
+        def _save_scene(idx: int, frame: dict) -> None:
+            skey = f"cache/anim2d/{pid}/{board_hash}_s{idx}.json"
+            try:
+                storage.put_bytes(skey, json.dumps(frame, ensure_ascii=False).encode("utf-8"))
+            except Exception:
+                pass
+
+        frames = remote_engines.run_anim_2d(
+            board,
+            prod_name,
+            on_progress=_progress,
+            load_scene=_load_scene,
+            save_scene=_save_scene,
+        )
         storage.put_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
         return {"hash": board_hash, "count": len(frames), "completed": len(frames), "total": len(frames), "pct": 100}
 
