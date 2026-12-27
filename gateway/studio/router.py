@@ -320,7 +320,7 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
 
     def _run(_job_id: UUID, _payload: dict) -> dict:
         frames = build_2d_animation_plan(board, prod_name)
-        storage.save_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
+        storage.put_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
         return {"hash": board_hash, "count": len(frames)}
 
     job_id = jobs.enqueue("anim_2d", pid, uid, {"hash": board_hash}, _run)
