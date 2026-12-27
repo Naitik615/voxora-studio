@@ -301,7 +301,7 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
     from engines.storyboard_chat.engine import build_2d_animation_plan
 
     board_hash, board, prod_id, photo_ids, has_model, prod_name = _anim2d_context(pid, uid)
-    cache_key = f"cache/anim2d/{pid}/{board_hash}_v2.json"
+    cache_key = f"cache/anim2d/{pid}/{board_hash}_v3.json"
     if storage.exists(cache_key):
         try:
             frames = json.loads(storage.get_path(cache_key).read_text(encoding="utf-8"))
@@ -330,7 +330,7 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
 @router.get("/projects/{pid}/preview-2d/status")
 def get_2d_animated_preview_status(pid: UUID, uid: UUID = Depends(current_user)):
     board_hash, _board, prod_id, photo_ids, has_model, _prod_name = _anim2d_context(pid, uid)
-    cache_key = f"cache/anim2d/{pid}/{board_hash}_v2.json"
+    cache_key = f"cache/anim2d/{pid}/{board_hash}_v3.json"
     if storage.exists(cache_key):
         try:
             frames = json.loads(storage.get_path(cache_key).read_text(encoding="utf-8"))

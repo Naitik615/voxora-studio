@@ -17,6 +17,7 @@ export type AnimFrame = {
   bg_bottom: string;
   accent: string;
   svg_markup?: string;
+  model_used?: string;
 };
 
 function playCueSfx(ctx: AudioContext, cue: string) {
@@ -579,7 +580,7 @@ export function StoryboardAnimator({
             </button>
           </div>
           <span className="hint" style={{ margin: 0 }}>
-            {Math.floor(elapsed)}s / {totalSeconds}s
+            {Math.floor(elapsed)}s / {totalSeconds}s · {cur.model_used ? `AI: ${cur.model_used}` : 'Built-in 2D'}
           </span>
         </div>
       </div>

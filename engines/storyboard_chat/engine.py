@@ -14,7 +14,14 @@ from gateway.core.config import setting
 REQUIRED_SLOTS = ("video_type", "duration", "theme", "audience", "goal", "key_angles", "cta")
 
 
-def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None, timeout: float = 45.0, models: list[str] | None = None) -> str:
+def _complete_with_meta(
+    system: str,
+    messages: list[dict],
+    max_tokens: int = 1000,
+    model: str | None = None,
+    timeout: float = 45.0,
+    models: list[str] | None = None,
+) -> tuple[str, str]:
     key = setting("VELONA_API_KEY")
     if not key:
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
@@ -44,12 +51,17 @@ def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: 
                     content = "".join(part.get("text", "") for part in content)
                 if not content:
                     raise ValueError("Empty AI response")
-                return content.strip()
+                return content.strip(), candidate
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
             if candidate != candidates[-1]:
                 continue
             raise HTTPException(502, "Velona could not complete this request. Please retry.") from exc
     raise HTTPException(502, "Velona could not complete this request. Please retry.")
+
+
+def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None, timeout: float = 45.0, models: list[str] | None = None) -> str:
+    text, _used = _complete_with_meta(system, messages, max_tokens=max_tokens, model=model, timeout=timeout, models=models)
+    return text
 
 
 def _parse_json(text: str) -> Any:
@@ -477,56 +489,79 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
     if not setting("VELONA_API_KEY") or not scenes:
         return fallback
 
-    try:
-        anim_model = setting("VELONA_ANIMATION_MODEL", "anthropic/claude-sonnet-4")
-        raw = _complete(
-            "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
-            "For EACH storyboard scene, design a rich, anatomically accurate, smooth 2D animated `<svg viewBox=\"0 0 360 640\">` illustration:\n"
-            "1. CHARACTER & PALETTE CONSISTENCY: Lock the exact same character design across every scene "
-            "(same skin tone `#dba380`, hair color `#18181b`, husband's navy blazer `#0f172a` & trimmed beard, wife's burgundy attire `#6b1d3a` & hair bun, and warm candlelit palette `bg_top`/`bg_bottom`/`accent`).\n"
-            "2. DETAILED LAYERED BACKGROUNDS: Room architecture (doorways, velvet drapes, vanity table, mirror frame, flickering candles, wall sconces, bokeh lights).\n"
-            "3. ARTICULATED CHARACTERS (NO disconnected/floating parts): Nest head, neck, torso, upper arm, forearm, and hand inside connected `<g>` groups. Include expressive eyes, eyebrows, nose/mouth, and hair.\n"
-            "4. STRICT SVG MOTION MATH (CRITICAL — NO WRONG MOVEMENTS):\n"
-            "   - EVERY `<animateTransform type=\"rotate\">` MUST include the 3-value pivot `cx cy` matching the actual joint/hinge (e.g. `values=\"-4 132 308; 5 132 308; -4 132 308\"`). NEVER omit `cx cy` or rotate around `(0,0)`!\n"
-            "   - Keep amplitudes natural and subtle: breathing `translate(0,0)` to `translate(0,-3)`, head/arm gestures `±4°` to `±10°`, smooth `dur=\"2.4s\"` with `calcMode=\"spline\" keySplines=\"0.42 0 0.58 1;0.42 0 0.58 1\" keyTimes=\"0;0.5;1\" repeatCount=\"indefinite\"`.\n"
-            "   - Match the exact action of each scene (e.g. checking wristwatch, opening velvet box lid from back hinge, placing earring near ear, mirror reflection touch, walking smoothly).\n"
-            "5. CENTER SAFE ZONE FOR PRODUCT: Set `use_product_photo: true` ONLY on close-up jewelry, open velvet box reveal, or final CTA scenes; on those scenes keep the center `(x: 75..285, y: 150..410)` clear as an ornate pedestal/halo frame so the real product card fits cleanly without overlapping faces.\n"
-            f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `bg_top`, `bg_bottom`, `accent` (#hex), `sfx_label`, `sfx_cue` (`tick|click|shimmer|chime|none`), `narration` (short 1-line voiceover for key scenes or \"\" if silent), and `voice_gender` (`female|male`).\n"
-            "Keep `<svg>` clean and self-contained (no <script>, no external URLs, unique gradient IDs per scene like `s0g1`, `s1g1`).\n"
-            "Return ONLY valid JSON: "
-            '{"frames":[{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"sfx_cue":str,"narration":str,"voice_gender":str,"svg_markup":str}]}.',
-            [{"role": "user", "content": json.dumps({"product": product_name, "color_lighting": storyboard.get("color_lighting", ""), "scenes": scenes}, ensure_ascii=False)}],
-            8000,
-            models=[anim_model, "anthropic/claude-3.7-sonnet", "google/gemini-2.5-pro", "google/gemini-2.5-flash"],
-            timeout=75.0,
-        )
-        res = _parse_json(raw)
-        ai_frames = res.get("frames") if isinstance(res, dict) else None
-        if isinstance(ai_frames, list) and len(ai_frames) == len(fallback):
-            for i, f in enumerate(ai_frames):
-                if not isinstance(f, dict):
-                    continue
-                if f.get("motif") in motifs:
-                    fallback[i]["motif"] = f["motif"]
-                if f.get("camera_motion") in cameras:
-                    fallback[i]["camera_motion"] = f["camera_motion"]
-                if "use_product_photo" in f:
-                    fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
-                for ck in ("bg_top", "bg_bottom", "accent"):
-                    v = str(f.get(ck) or "")
-                    if v.startswith("#") and len(v) in (4, 7):
-                        fallback[i][ck] = v
-                if f.get("sfx_label"):
-                    fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
-                if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
-                    fallback[i]["sfx_cue"] = f["sfx_cue"]
-                if f.get("narration"):
-                    fallback[i]["narration"] = str(f["narration"])[:160]
-                if f.get("voice_gender") in ("female", "male"):
-                    fallback[i]["voice_gender"] = f["voice_gender"]
-                clean_svg = _sanitize_svg(f.get("svg_markup", ""))
-                if clean_svg:
-                    fallback[i]["svg_markup"] = clean_svg
-    except Exception:
-        pass
+    from concurrent.futures import ThreadPoolExecutor
+
+    anim_model = setting("VELONA_ANIMATION_MODEL", "anthropic/claude-sonnet-4")
+    model_chain = [anim_model, "anthropic/claude-3.7-sonnet", "google/gemini-2.5-pro", "google/gemini-2.5-flash"]
+    system_prompt = (
+        "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
+        "Generate ONE rich, anatomically accurate, smooth 2D animated `<svg viewBox=\"0 0 360 640\">` illustration for the given storyboard scene:\n"
+        "1. CHARACTER & PALETTE CONSISTENCY: Keep the exact same character design across all scenes "
+        "(skin `#dba380`, hair `#18181b`, husband navy blazer `#0f172a` & trimmed beard, wife burgundy festive attire `#6b1d3a` & hair bun, warm candlelit palette `bg_top`/`bg_bottom`/`accent`).\n"
+        "2. DETAILED LAYERED BACKGROUNDS: Room architecture (doorways, velvet drapes, vanity table, mirror frame, flickering candles, wall sconces, bokeh lights).\n"
+        "3. ARTICULATED CHARACTERS: Nest head, neck, torso, upper arm, forearm, and hand inside connected `<g>` groups. Draw expressive eyes, eyebrows, mouth, and hair.\n"
+        "4. STRICT SVG MOTION MATH (NO WRONG MOVEMENTS):\n"
+        "   - EVERY `<animateTransform type=\"rotate\">` MUST include the 3-value pivot `cx cy` matching the actual joint/hinge (e.g. `values=\"-4 132 308; 5 132 308; -4 132 308\"`). NEVER omit `cx cy`!\n"
+        "   - Keep amplitudes natural: breathing `translate(0,0)` to `translate(0,-3)`, head/arm gestures `±4°` to `±10°`, smooth `dur=\"2.4s\"` with `calcMode=\"spline\" keySplines=\"0.42 0 0.58 1;0.42 0 0.58 1\" keyTimes=\"0;0.5;1\" repeatCount=\"indefinite\"`.\n"
+        "5. CENTER SAFE ZONE FOR PRODUCT: Set `use_product_photo: true` ONLY on close-up jewelry, open velvet box reveal, or final CTA scenes; on those scenes keep center `(x: 75..285, y: 150..410)` clear as an ornate pedestal/halo frame so the real product card fits cleanly.\n"
+        f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `bg_top`, `bg_bottom`, `accent` (#hex), `sfx_label`, `sfx_cue` (`tick|click|shimmer|chime|none`), `narration` (short 1-line voiceover or \"\"), and `voice_gender` (`female|male`).\n"
+        "Keep `<svg>` clean and self-contained (no <script>, no external URLs, unique gradient IDs prefixed with scene index like `s0g1`).\n"
+        "Return ONLY valid JSON: "
+        '{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"sfx_cue":str,"narration":str,"voice_gender":str,"svg_markup":str}.'
+    )
+
+    def _gen_scene(idx_sc: tuple[int, dict[str, Any]]) -> None:
+        i, sc = idx_sc
+        try:
+            raw, used_model = _complete_with_meta(
+                system_prompt,
+                [
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {
+                                "scene_index": i,
+                                "total_scenes": len(fallback),
+                                "product": product_name,
+                                "color_lighting": storyboard.get("color_lighting", ""),
+                                "scene": sc,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+                1800,
+                models=model_chain,
+                timeout=35.0,
+            )
+            f = _parse_json(raw)
+            if not isinstance(f, dict):
+                return
+            if f.get("motif") in motifs:
+                fallback[i]["motif"] = f["motif"]
+            if f.get("camera_motion") in cameras:
+                fallback[i]["camera_motion"] = f["camera_motion"]
+            if "use_product_photo" in f:
+                fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
+            for ck in ("bg_top", "bg_bottom", "accent"):
+                v = str(f.get(ck) or "")
+                if v.startswith("#") and len(v) in (4, 7):
+                    fallback[i][ck] = v
+            if f.get("sfx_label"):
+                fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
+            if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
+                fallback[i]["sfx_cue"] = f["sfx_cue"]
+            if f.get("narration"):
+                fallback[i]["narration"] = str(f["narration"])[:160]
+            if f.get("voice_gender") in ("female", "male"):
+                fallback[i]["voice_gender"] = f["voice_gender"]
+            clean_svg = _sanitize_svg(f.get("svg_markup", ""))
+            if clean_svg:
+                fallback[i]["svg_markup"] = clean_svg
+                fallback[i]["model_used"] = used_model
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_gen_scene, enumerate(scenes[: len(fallback)])))
     return fallback
