@@ -483,7 +483,11 @@ def _sanitize_svg(svg: str) -> str:
     return s[:12000]
 
 
-def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") -> list[dict[str, Any]]:
+def build_2d_animation_plan(
+    storyboard: dict[str, Any],
+    product_name: str = "",
+    on_progress: Any = None,
+) -> list[dict[str, Any]]:
     """Use Velona Creative AI to generate detailed custom 2D animated SVG scenes + choreography."""
     scenes = storyboard.get("scenes") or []
     motifs = ("waiting_watch", "velvet_box_open", "jewelry_macro", "earring_wear", "mirror_touch", "walking_out", "couple_smile", "boutique_cta")
@@ -534,6 +538,11 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
         raise HTTPException(503, "VELONA_API_KEY is required for Claude 2D animation.")
 
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    done_lock = Lock()
+    done_count = 0
+    total_scenes = len(fallback)
 
     configured_anim = setting("VELONA_ANIMATION_MODEL", "")
     discovered = _discover_claude_models(key)
@@ -628,6 +637,10 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
                     fallback[i]["voice_gender"] = f["voice_gender"]
                 fallback[i]["svg_markup"] = clean_svg
                 fallback[i]["model_used"] = used_model
+                if on_progress:
+                    with done_lock:
+                        done_count += 1
+                        on_progress(done_count, total_scenes, fallback[i]["title"])
                 return
             except Exception as exc:
                 last_exc = exc
@@ -635,6 +648,6 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
                     continue
                 raise last_exc
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(_gen_scene, enumerate(scenes[: len(fallback)])))
     return fallback

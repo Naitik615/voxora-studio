@@ -318,10 +318,21 @@ def get_2d_animated_preview(pid: UUID, uid: UUID = Depends(current_user)):
         except Exception:
             pass
 
-    def _run(_job_id: UUID, _payload: dict) -> dict:
-        frames = build_2d_animation_plan(board, prod_name)
+    def _run(job_id: UUID, _payload: dict) -> dict:
+        def _progress(completed: int, total: int, current: str) -> None:
+            pct = int(completed * 100 / max(1, total))
+            try:
+                with db() as c:
+                    c.execute(
+                        "UPDATE voxora_v2.jobs SET result=%s, updated_at=now() WHERE id=%s",
+                        (Jsonb({"completed": completed, "total": total, "pct": pct, "current": current}), job_id),
+                    )
+            except Exception:
+                pass
+
+        frames = build_2d_animation_plan(board, prod_name, on_progress=_progress)
         storage.put_bytes(cache_key, json.dumps(frames, ensure_ascii=False).encode("utf-8"))
-        return {"hash": board_hash, "count": len(frames)}
+        return {"hash": board_hash, "count": len(frames), "completed": len(frames), "total": len(frames), "pct": 100}
 
     job_id = jobs.enqueue("anim_2d", pid, uid, {"hash": board_hash}, _run)
     return {"job_id": str(job_id), "state": "queued", "cached": False}

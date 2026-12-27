@@ -28,6 +28,7 @@ export function StudioView({
   const [chatMsg, setChatMsg] = useState('');
   const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] } | null>(null);
   const [animBusy, setAnimBusy] = useState(false);
+  const [animProgress, setAnimProgress] = useState<{ pct: number; completed: number; total: number; current?: string } | null>(null);
   const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -134,21 +135,37 @@ export function StudioView({
 
   async function applyPixelChanges() {
     setAnimBusy(true);
+    setAnimProgress({ pct: 0, completed: 0, total: story?.storyboard?.scenes.length || 0 });
     setNotice('');
     try {
-      let res = await api<{ state?: string; error?: string; product_id?: string | null; photo_ids?: string[]; has_model?: boolean; frames?: AnimFrame[] }>(
-        `/projects/${project.id}/preview-2d`,
-        { method: 'POST' },
-      );
+      let res = await api<{
+        state?: string;
+        error?: string;
+        result?: { pct?: number; completed?: number; total?: number; current?: string } | null;
+        product_id?: string | null;
+        photo_ids?: string[];
+        has_model?: boolean;
+        frames?: AnimFrame[];
+      }>(`/projects/${project.id}/preview-2d`, { method: 'POST' });
       if (res.state === 'done' && res.frames) {
         setAnim2d({ product_id: res.product_id ?? null, photo_ids: res.photo_ids ?? [], has_model: res.has_model, frames: res.frames });
+        setAnimProgress(null);
         return;
       }
-      for (let i = 0; i < 65; i++) {
+      for (let i = 0; i < 180; i++) {
         await new Promise((r) => setTimeout(r, 1500));
         res = await api(`/projects/${project.id}/preview-2d/status`);
+        if (res.result && typeof res.result.pct === 'number') {
+          setAnimProgress({
+            pct: res.result.pct,
+            completed: res.result.completed ?? 0,
+            total: res.result.total ?? (story?.storyboard?.scenes.length || 0),
+            current: res.result.current,
+          });
+        }
         if (res.state === 'done' && res.frames) {
           setAnim2d({ product_id: res.product_id ?? null, photo_ids: res.photo_ids ?? [], has_model: res.has_model, frames: res.frames });
+          setAnimProgress(null);
           return;
         }
         if (res.state === 'failed') {
@@ -370,9 +387,35 @@ export function StudioView({
 
                 <div className="controls">
                   <button className="primary" disabled={busy || animBusy} onClick={applyPixelChanges}>
-                    {animBusy ? 'Crafting 2D Animation…' : 'Preview 2D Animated Storyboard'}
+                    {animBusy ? `Crafting 2D Animation… ${animProgress?.pct ?? 0}%` : 'Preview 2D Animated Storyboard'}
                   </button>
                 </div>
+
+                {animBusy && animProgress && (
+                  <div className="profile" style={{ marginBottom: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6 }}>
+                      <strong>
+                        Generating scenes with Claude ({animProgress.completed}/{animProgress.total || story.storyboard.scenes.length})
+                      </strong>
+                      <span>{animProgress.pct}%</span>
+                    </div>
+                    <div style={{ height: 8, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.max(4, animProgress.pct)}%`,
+                          height: '100%',
+                          background: 'linear-gradient(90deg, #131b2e, #c88a55)',
+                          transition: 'width 0.35s ease',
+                        }}
+                      />
+                    </div>
+                    {animProgress.current && (
+                      <small className="hint" style={{ display: 'block', marginTop: 6 }}>
+                        Latest completed: {animProgress.current}
+                      </small>
+                    )}
+                  </div>
+                )}
 
                 {anim2d && anim2d.frames.length > 0 && (
                   <StoryboardAnimator productId={anim2d.product_id} photoIds={anim2d.photo_ids} hasModel={anim2d.has_model} frames={anim2d.frames} />
