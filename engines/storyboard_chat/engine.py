@@ -105,8 +105,10 @@ def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: 
 
 def _parse_json(text: str) -> Any:
     raw = text.strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    if "```" in raw:
+        m = re.search(r"```(?:json)?\s*\n(.*?)```", raw, flags=re.S | re.I)
+        if m:
+            raw = m.group(1).strip()
     for candidate in (raw, raw[raw.find("{") : raw.rfind("}") + 1] if "{" in raw and "}" in raw else ""):
         if not candidate:
             continue
@@ -570,53 +572,68 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
 
     def _gen_scene(idx_sc: tuple[int, dict[str, Any]]) -> None:
         i, sc = idx_sc
-        raw, used_model = _complete_with_meta(
-            system_prompt,
-            [
-                {
-                    "role": "user",
-                    "content": json.dumps(
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                raw, used_model = _complete_with_meta(
+                    system_prompt,
+                    [
                         {
-                            "scene_index": i,
-                            "total_scenes": len(fallback),
-                            "product": product_name,
-                            "color_lighting": storyboard.get("color_lighting", ""),
-                            "scene": sc,
-                        },
-                        ensure_ascii=False,
-                    ),
-                }
-            ],
-            2200,
-            models=model_chain,
-            timeout=45.0,
-        )
-        f = _parse_json(raw)
-        if not isinstance(f, dict):
-            raise RuntimeError(f"Scene {i + 1}: Claude returned non-object JSON.")
-        clean_svg = _sanitize_svg(f.get("svg_markup", ""))
-        if not clean_svg:
-            raise RuntimeError(f"Scene {i + 1}: Claude returned empty or invalid svg_markup.")
-        if f.get("motif") in motifs:
-            fallback[i]["motif"] = f["motif"]
-        if f.get("camera_motion") in cameras:
-            fallback[i]["camera_motion"] = f["camera_motion"]
-        if "use_product_photo" in f:
-            fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
-        for ck in ("bg_top", "bg_bottom", "accent"):
-            v = str(f.get(ck) or "")
-            if v.startswith("#") and len(v) in (4, 7):
-                fallback[i][ck] = v
-        if f.get("sfx_label"):
-            fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
-        if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
-            fallback[i]["sfx_cue"] = f["sfx_cue"]
-        if f.get("narration"):
-            fallback[i]["narration"] = str(f["narration"])[:160]
-        if f.get("voice_gender") in ("female", "male"):
-            fallback[i]["voice_gender"] = f["voice_gender"]
-        fallback[i]["svg_markup"] = clean_svg
-        fallback[i]["model_used"] = used_model
+                            "role": "user",
+                            "content": json.dumps(
+                                {
+                                    "scene_index": i,
+                                    "total_scenes": len(fallback),
+                                    "product": product_name,
+                                    "color_lighting": storyboard.get("color_lighting", ""),
+                                    "scene": sc,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
+                    ],
+                    4000,
+                    models=model_chain,
+                    timeout=55.0,
+                )
+                try:
+                    f = _parse_json(raw)
+                except HTTPException:
+                    svg_match = re.search(r"<svg\b[^>]*>.*?</svg>", raw, flags=re.S | re.I)
+                    if not svg_match:
+                        raise
+                    f = {"svg_markup": svg_match.group(0)}
+                if not isinstance(f, dict):
+                    raise RuntimeError(f"Scene {i + 1}: Claude returned non-object JSON.")
+                clean_svg = _sanitize_svg(f.get("svg_markup", ""))
+                if not clean_svg:
+                    raise RuntimeError(f"Scene {i + 1}: Claude returned empty or invalid svg_markup.")
+                if f.get("motif") in motifs:
+                    fallback[i]["motif"] = f["motif"]
+                if f.get("camera_motion") in cameras:
+                    fallback[i]["camera_motion"] = f["camera_motion"]
+                if "use_product_photo" in f:
+                    fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
+                for ck in ("bg_top", "bg_bottom", "accent"):
+                    v = str(f.get(ck) or "")
+                    if v.startswith("#") and len(v) in (4, 7):
+                        fallback[i][ck] = v
+                if f.get("sfx_label"):
+                    fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
+                if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
+                    fallback[i]["sfx_cue"] = f["sfx_cue"]
+                if f.get("narration"):
+                    fallback[i]["narration"] = str(f["narration"])[:160]
+                if f.get("voice_gender") in ("female", "male"):
+                    fallback[i]["voice_gender"] = f["voice_gender"]
+                fallback[i]["svg_markup"] = clean_svg
+                fallback[i]["model_used"] = used_model
+                return
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    continue
+                raise last_exc
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(_gen_scene, enumerate(scenes[: len(fallback)])))
