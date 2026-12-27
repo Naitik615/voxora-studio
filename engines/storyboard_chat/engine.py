@@ -26,11 +26,12 @@ def _complete_with_meta(
     if not key:
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
     fallback = setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
-    if models:
-        candidates = list(dict.fromkeys([*models, fallback]))
+    if models is not None:
+        candidates = list(dict.fromkeys(models))
     else:
         chosen = model or fallback
         candidates = [chosen, fallback] if chosen != fallback else [chosen]
+    last_err = ""
     for candidate in candidates:
         req = {
             "model": candidate,
@@ -45,7 +46,9 @@ def _complete_with_meta(
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                     json=req,
                 )
-                r.raise_for_status()
+                if r.status_code >= 400:
+                    last_err = f"{candidate}: HTTP {r.status_code} {r.text[:200]}"
+                    raise httpx.HTTPStatusError(last_err, request=r.request, response=r)
                 content = r.json()["choices"][0]["message"]["content"]
                 if isinstance(content, list):
                     content = "".join(part.get("text", "") for part in content)
@@ -53,9 +56,12 @@ def _complete_with_meta(
                     raise ValueError("Empty AI response")
                 return content.strip(), candidate
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            if not last_err:
+                last_err = f"{candidate}: {exc}"
             if candidate != candidates[-1]:
+                last_err = ""
                 continue
-            raise HTTPException(502, "Velona could not complete this request. Please retry.") from exc
+            raise HTTPException(502, f"Velona failed ({last_err}).") from exc
     raise HTTPException(502, "Velona could not complete this request. Please retry.")
 
 
@@ -486,13 +492,15 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
         for i, sc in enumerate(scenes[:12])
     ]
 
-    if not setting("VELONA_API_KEY") or not scenes:
-        return fallback
+    if not scenes:
+        raise HTTPException(422, "Storyboard has no scenes.")
+    if not setting("VELONA_API_KEY"):
+        raise HTTPException(503, "VELONA_API_KEY is required for Claude 2D animation.")
 
     from concurrent.futures import ThreadPoolExecutor
 
     anim_model = setting("VELONA_ANIMATION_MODEL", "anthropic/claude-sonnet-4")
-    model_chain = [anim_model, "anthropic/claude-3.7-sonnet", "google/gemini-2.5-pro", "google/gemini-2.5-flash"]
+    model_chain = [anim_model, "anthropic/claude-3.7-sonnet"]
     system_prompt = (
         "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
         "Generate ONE rich, anatomically accurate, smooth 2D animated `<svg viewBox=\"0 0 360 640\">` illustration for the given storyboard scene:\n"
@@ -512,55 +520,53 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
 
     def _gen_scene(idx_sc: tuple[int, dict[str, Any]]) -> None:
         i, sc = idx_sc
-        try:
-            raw, used_model = _complete_with_meta(
-                system_prompt,
-                [
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {
-                                "scene_index": i,
-                                "total_scenes": len(fallback),
-                                "product": product_name,
-                                "color_lighting": storyboard.get("color_lighting", ""),
-                                "scene": sc,
-                            },
-                            ensure_ascii=False,
-                        ),
-                    }
-                ],
-                1800,
-                models=model_chain,
-                timeout=35.0,
-            )
-            f = _parse_json(raw)
-            if not isinstance(f, dict):
-                return
-            if f.get("motif") in motifs:
-                fallback[i]["motif"] = f["motif"]
-            if f.get("camera_motion") in cameras:
-                fallback[i]["camera_motion"] = f["camera_motion"]
-            if "use_product_photo" in f:
-                fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
-            for ck in ("bg_top", "bg_bottom", "accent"):
-                v = str(f.get(ck) or "")
-                if v.startswith("#") and len(v) in (4, 7):
-                    fallback[i][ck] = v
-            if f.get("sfx_label"):
-                fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
-            if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
-                fallback[i]["sfx_cue"] = f["sfx_cue"]
-            if f.get("narration"):
-                fallback[i]["narration"] = str(f["narration"])[:160]
-            if f.get("voice_gender") in ("female", "male"):
-                fallback[i]["voice_gender"] = f["voice_gender"]
-            clean_svg = _sanitize_svg(f.get("svg_markup", ""))
-            if clean_svg:
-                fallback[i]["svg_markup"] = clean_svg
-                fallback[i]["model_used"] = used_model
-        except Exception:
-            pass
+        raw, used_model = _complete_with_meta(
+            system_prompt,
+            [
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "scene_index": i,
+                            "total_scenes": len(fallback),
+                            "product": product_name,
+                            "color_lighting": storyboard.get("color_lighting", ""),
+                            "scene": sc,
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+            ],
+            2200,
+            models=model_chain,
+            timeout=45.0,
+        )
+        f = _parse_json(raw)
+        if not isinstance(f, dict):
+            raise RuntimeError(f"Scene {i + 1}: Claude returned non-object JSON.")
+        clean_svg = _sanitize_svg(f.get("svg_markup", ""))
+        if not clean_svg:
+            raise RuntimeError(f"Scene {i + 1}: Claude returned empty or invalid svg_markup.")
+        if f.get("motif") in motifs:
+            fallback[i]["motif"] = f["motif"]
+        if f.get("camera_motion") in cameras:
+            fallback[i]["camera_motion"] = f["camera_motion"]
+        if "use_product_photo" in f:
+            fallback[i]["use_product_photo"] = bool(f["use_product_photo"])
+        for ck in ("bg_top", "bg_bottom", "accent"):
+            v = str(f.get(ck) or "")
+            if v.startswith("#") and len(v) in (4, 7):
+                fallback[i][ck] = v
+        if f.get("sfx_label"):
+            fallback[i]["sfx_label"] = str(f["sfx_label"])[:48]
+        if f.get("sfx_cue") in ("tick", "click", "shimmer", "chime", "none"):
+            fallback[i]["sfx_cue"] = f["sfx_cue"]
+        if f.get("narration"):
+            fallback[i]["narration"] = str(f["narration"])[:160]
+        if f.get("voice_gender") in ("female", "male"):
+            fallback[i]["voice_gender"] = f["voice_gender"]
+        fallback[i]["svg_markup"] = clean_svg
+        fallback[i]["model_used"] = used_model
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(_gen_scene, enumerate(scenes[: len(fallback)])))
