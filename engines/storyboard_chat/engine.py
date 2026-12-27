@@ -14,6 +14,44 @@ from gateway.core.config import setting
 REQUIRED_SLOTS = ("video_type", "duration", "theme", "audience", "goal", "key_angles", "cta")
 
 
+_CLAUDE_MODELS_CACHE: list[str] = []
+
+
+def _discover_claude_models(key: str) -> list[str]:
+    global _CLAUDE_MODELS_CACHE
+    if _CLAUDE_MODELS_CACHE:
+        return _CLAUDE_MODELS_CACHE
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            r = client.get("https://velona.in/v1/models", headers={"Authorization": f"Bearer {key}"})
+            r.raise_for_status()
+            ids = [str(m.get("id", "")) for m in r.json().get("data", []) if "claude" in str(m.get("id", "")).lower()]
+    except Exception:
+        return []
+    def _rank(mid: str) -> tuple[int, str]:
+        m = mid.lower()
+        score = 0
+        if "sonnet" in m:
+            score += 40
+        elif "opus" in m:
+            score += 30
+        if "4.6" in m or "4-6" in m:
+            score += 25
+        elif "4.5" in m or "4-5" in m:
+            score += 22
+        elif "4" in m:
+            score += 18
+        elif "3.7" in m or "3-7" in m:
+            score += 12
+        elif "3.5" in m or "3-5" in m:
+            score += 8
+        return (-score, m)
+    ranked = sorted(dict.fromkeys(ids), key=_rank)
+    if ranked:
+        _CLAUDE_MODELS_CACHE = ranked[:4]
+    return _CLAUDE_MODELS_CACHE
+
+
 def _complete_with_meta(
     system: str,
     messages: list[dict],
@@ -27,11 +65,11 @@ def _complete_with_meta(
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
     fallback = setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
     if models is not None:
-        candidates = list(dict.fromkeys(models))
+        candidates = list(dict.fromkeys(m for m in models if m))
     else:
         chosen = model or fallback
         candidates = [chosen, fallback] if chosen != fallback else [chosen]
-    last_err = ""
+    errors: list[str] = []
     for candidate in candidates:
         req = {
             "model": candidate,
@@ -47,8 +85,7 @@ def _complete_with_meta(
                     json=req,
                 )
                 if r.status_code >= 400:
-                    last_err = f"{candidate}: HTTP {r.status_code} {r.text[:200]}"
-                    raise httpx.HTTPStatusError(last_err, request=r.request, response=r)
+                    raise httpx.HTTPStatusError(f"HTTP {r.status_code} {r.text[:160]}", request=r.request, response=r)
                 content = r.json()["choices"][0]["message"]["content"]
                 if isinstance(content, list):
                     content = "".join(part.get("text", "") for part in content)
@@ -56,13 +93,9 @@ def _complete_with_meta(
                     raise ValueError("Empty AI response")
                 return content.strip(), candidate
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            if not last_err:
-                last_err = f"{candidate}: {exc}"
-            if candidate != candidates[-1]:
-                last_err = ""
-                continue
-            raise HTTPException(502, f"Velona failed ({last_err}).") from exc
-    raise HTTPException(502, "Velona could not complete this request. Please retry.")
+            errors.append(f"{candidate}: {exc}")
+            continue
+    raise HTTPException(502, f"Velona failed ({' | '.join(errors)}).")
 
 
 def _complete(system: str, messages: list[dict], max_tokens: int = 1000, model: str | None = None, timeout: float = 45.0, models: list[str] | None = None) -> str:
@@ -494,13 +527,30 @@ def build_2d_animation_plan(storyboard: dict[str, Any], product_name: str = "") 
 
     if not scenes:
         raise HTTPException(422, "Storyboard has no scenes.")
-    if not setting("VELONA_API_KEY"):
+    key = setting("VELONA_API_KEY")
+    if not key:
         raise HTTPException(503, "VELONA_API_KEY is required for Claude 2D animation.")
 
     from concurrent.futures import ThreadPoolExecutor
 
-    anim_model = setting("VELONA_ANIMATION_MODEL", "anthropic/claude-sonnet-4")
-    model_chain = [anim_model, "anthropic/claude-3.7-sonnet"]
+    configured_anim = setting("VELONA_ANIMATION_MODEL", "")
+    discovered = _discover_claude_models(key)
+    model_chain = list(
+        dict.fromkeys(
+            [
+                m
+                for m in [
+                    configured_anim,
+                    *discovered,
+                    "anthropic/claude-sonnet-4-5",
+                    "anthropic/claude-sonnet-4",
+                    "claude-sonnet-4-5",
+                    "claude-sonnet-4",
+                ]
+                if m
+            ]
+        )
+    )
     system_prompt = (
         "You are a Master 2D Motion Designer & SVG Animator (like Claude Artifacts animations).\n"
         "Generate ONE rich, anatomically accurate, smooth 2D animated `<svg viewBox=\"0 0 360 640\">` illustration for the given storyboard scene:\n"
