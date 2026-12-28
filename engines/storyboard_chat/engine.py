@@ -38,16 +38,10 @@ def _discover_claude_models(key: str) -> list[str]:
             score += 40
         elif "opus" in m:
             score += 30
-        if "4.6" in m or "4-6" in m:
-            score += 25
-        elif "4.5" in m or "4-5" in m:
-            score += 22
-        elif "4" in m:
-            score += 18
-        elif "3.7" in m or "3-7" in m:
-            score += 12
-        elif "3.5" in m or "3-5" in m:
-            score += 8
+        for ver, pts in (("5.6", 35), ("5.5", 32), ("5", 28), ("4.6", 25), ("4.5", 22), ("4", 18), ("3.7", 12), ("3.5", 8)):
+            if ver in m or ver.replace(".", "-") in m:
+                score += pts
+                break
         return (-score, m)
     ranked = sorted(dict.fromkeys(ids), key=_rank)
     if ranked:
@@ -610,7 +604,7 @@ def build_2d_animation_plan(
         "   - Keep amplitudes natural: breathing `translate(0,0)` to `translate(0,-3)`, head/arm gestures `±4°` to `±10°`, smooth `dur=\"2.4s\"` with `calcMode=\"spline\" keySplines=\"0.42 0 0.58 1;0.42 0 0.58 1\" keyTimes=\"0;0.5;1\" repeatCount=\"indefinite\"`.\n"
         "5. CENTER SAFE ZONE FOR PRODUCT: Set `use_product_photo: true` ONLY on close-up jewelry, open velvet box reveal, or final CTA scenes; on those scenes keep center `(x: 75..285, y: 150..410)` clear as an ornate pedestal/halo frame so the real product card fits cleanly.\n"
         f"Also set `motif` ({', '.join(motifs)}), `camera_motion` ({', '.join(cameras)}), `bg_top`, `bg_bottom`, `accent` (#hex), `sfx_label`, `sfx_cue` (`tick|click|shimmer|chime|none`), `narration` (short 1-line voiceover or \"\"), and `voice_gender` (`female|male`).\n"
-        "Keep `<svg>` clean and self-contained (no <script>, no external URLs, unique gradient IDs prefixed with scene index like `s0g1`).\n"
+        "Keep `<svg>` clean, crisp, and self-contained (under ~2500 chars, no <script>, no external URLs, unique gradient IDs prefixed with scene index like `s0g1`).\n"
         "Return ONLY valid JSON: "
         '{"motif":str,"camera_motion":str,"use_product_photo":bool,"bg_top":"#hex","bg_bottom":"#hex","accent":"#hex","sfx_label":str,"sfx_cue":str,"narration":str,"voice_gender":str,"svg_markup":str}.'
     )
@@ -637,9 +631,9 @@ def build_2d_animation_plan(
                             ),
                         }
                     ],
-                    4000,
+                    6000,
                     models=model_chain,
-                    timeout=55.0,
+                    timeout=65.0,
                 )
                 try:
                     f = _parse_json(raw)
