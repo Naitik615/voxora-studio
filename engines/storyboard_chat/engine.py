@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import json
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ import httpx
 from fastapi import HTTPException
 
 from gateway.core.config import setting
+from engines.storyboard_chat.audio import normalize_audio
+from engines.storyboard_chat.render_plan import render_plan
 
 REQUIRED_SLOTS = ("video_type", "duration", "theme", "audience", "goal", "key_angles", "cta")
 
@@ -92,7 +95,7 @@ def _complete_with_meta(
                 if not content:
                     raise ValueError("Empty AI response")
                 return content.strip(), candidate
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
             errors.append(f"{candidate}: {exc}")
             continue
     raise HTTPException(502, f"Velona failed ({' | '.join(errors)}).")
@@ -344,6 +347,14 @@ def audit_capture_next_step(
     }
 
 
+def duration_seconds(slot_dur: str, target_secs: int) -> int:
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(min(?:ute)?s?|m\b|sec(?:ond)?s?|s\b)?", slot_dur.lower())
+    if match:
+        target_secs = round(min(180, float(match[1]) * (60 if (match[2] or "").startswith("m") else 1)))
+    target_secs = max(5, min(180, target_secs))
+    return target_secs
+
+
 def compute_understanding(brief: dict, existing_slots: dict) -> tuple[dict, int]:
     slots = dict(existing_slots or {})
     if brief.get("video_type"):
@@ -362,7 +373,8 @@ def compute_understanding(brief: dict, existing_slots: dict) -> tuple[dict, int]
 
 
 def creative_turn(profile: dict, brief: dict, history: list[dict], message: str) -> dict[str, Any]:
-    slots, _ = compute_understanding(brief, brief.get("slots") or {})
+    slots, _ = compute_understanding(brief, {})
+    slots.update(brief.get("slots") or {})
     context = json.dumps({"product_profile": profile, "brief": brief, "known_slots": slots}, ensure_ascii=False)
     msgs = [{"role": "user", "content": f"Context: {context}"}] + history[-18:] + [{"role": "user", "content": message}]
     system = (
@@ -372,6 +384,8 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
         "- Cinematography & Camera Craft (35mm/50mm/85mm macro lenses, POV shots, rack focus, dolly/gimbal tracking, match-cuts, 3200K–5600K lighting & rim highlights for jewelry/products)\n"
         "- Sound & Pacing (SFX cues like box clicks, shimmer risers, beat drops, and voiceover/text timing).\n\n"
         "Track these 7 required direction slots: video_type, duration, theme, audience, goal, key_angles, cta.\n"
+        "Keep unanswered slots empty. Ask one concrete question at a time for missing details. Use seconds for duration. "
+        "Treat the latest user correction as authoritative. Respond in their language.\n"
         "HOW TO RESPOND:\n"
         "1. Think like a real agency director collaborating with the business owner: react specifically to their story beats and never drop any character or detail they gave (e.g. waiting husband, POV unboxing, mirror touch, dressing table).\n"
         "2. When clarifying or expanding a direction (hook, theme, lighting, pacing, or CTA), give concrete, tailored creative recommendations (e.g. Option A vs Option B with exact lighting, color palette, camera feel, and sound mood) and explain *why* it converts viewers.\n"
@@ -388,17 +402,21 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
         # Retry once with compact context if the response was truncated
         raw = _complete(system, [msgs[0], msgs[-1]], 2200, model=creative_model)
         parsed = _parse_json(raw)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("reply"), str) or not parsed["reply"].strip():
+        raise HTTPException(502, "The director returned an empty reply. Please resend your message.")
     new_slots = dict(slots)
     if isinstance(parsed, dict) and isinstance(parsed.get("slots"), dict):
         for k in REQUIRED_SLOTS:
-            val = str(parsed["slots"].get(k, "")).strip()
-            if val:
+            value = parsed["slots"].get(k)
+            val = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+            if val.lower() not in ("", "none", "null", "unknown", "tbd", "n/a") or (k == "cta" and val.lower()=="none"):
                 new_slots[k] = val[:300]
     filled = sum(1 for k in REQUIRED_SLOTS if str(new_slots.get(k, "")).strip())
     pct = min(100, round(filled / len(REQUIRED_SLOTS) * 100))
     low = message.lower().strip()
-    user_confirmed = "?" not in low and any(w in low for w in ("yes", "confirm", "perfect", "proceed", "generate", "go ahead"))
-    auto_gen = pct == 100 and ((bool(parsed.get("auto_generate")) if isinstance(parsed, dict) else False) or user_confirmed)
+    user_confirmed = re.fullmatch(
+        r"(?:(?:yes|ok|okay|perfect)[, ]+)?(?:please )?(?:yes|confirm(?:ed)?|perfect|proceed|generate|go ahead|make|create)(?: (?:the |my )?storyboard)?(?: please)?[.! ]*", low)
+    auto_gen = pct == 100 and bool(user_confirmed)
     return {
         "reply": str(parsed.get("reply", ""))[:4000] if isinstance(parsed, dict) else raw[:4000],
         "slots": new_slots,
@@ -420,11 +438,30 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         "4. Write pro `camera` direction (lens e.g. 85mm macro / 35mm POV, framing, movement like slow push-in, rack focus, orbit, match-cut transition).\n"
         "5. Include `lighting` (e.g. warm 3200K vanity key + soft gold rim light), `sfx` (foley/transition audio cues), `on_screen_text` (use \"\" if no text is needed — never write 'None'), and `product_angle` per scene.\n"
         "6. Include overall `hook_strategy`, `color_lighting`, and `music_style`. Scene `seconds` MUST sum EXACTLY to the requested duration.\n\n"
+        "7. Direct scene audio. Set music to an action-specific instrumentation and dynamic cue or silence. "
+        "Leave room for quiet and use silence for key reactions. music_db is the music target RMS (-26 to -16 dBFS), "
+        "duck_db is extra attenuation during dialogue (-14 typical). Time each effect to its visual action. "
+        "All times are seconds from this scene start. Give lines room to breathe and avoid overlaps. "
+        "Keep one stable named speaker and voice per character across scenes. Follow the user's language and casting. "
+        "Assign the husband's lines to his male voice, the wife's to her female voice, and narration to its actual narrator. "
+        "Never read stage directions or overlays as dialogue. Respect silent scenes with empty arrays.\n"
+        "8. Give each scene a render plan. Specify physically based materials, roughness, texture scale and mapping, "
+        "motion timing, weight, contact, easing and camera motivation. Preserve approved product geometry and marks. "
+        "Use procedural sets where useful, instance repeated geometry, bake only static lighting. Reserve planar reflections "
+        "for actual mirrors or polished planes. Only add emission, visible light shafts or fine dust where the light source "
+        "and atmosphere justify it. Keep faces and products clear. Omit decorative effects by default.\n"
         "Return ONLY valid JSON: "
         '{"summary":string,"hook_strategy":string,"color_lighting":string,"music_style":string,'
-        '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string}]}.',
+        '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string,'
+        '"render":{"surface":"matte|velvet|mirror|polished|glass","geometry":"reference|product_mesh|procedural_set",'
+        '"materials":string,"motion":string,"texture_mapping":"reference|uv|procedural|uv_and_procedural",'
+        '"repeated_objects":boolean,"static_set":boolean,"reflection":boolean,"visible_light_source":boolean,'
+        '"emissive":boolean,"light_shafts":boolean,"dust":boolean},'
+        '"audio":{"music":string,"music_db":number,"duck_db":number,'
+        '"dialogue":[{"speaker":string,"voice":"male|female|neutral","language":string,"delivery":string,"text":string,"start":number,"end":number}],'
+        '"effects":[{"cue":string,"start":number,"end":number,"db":number}]}}]}.',
         [{"role": "user", "content": context}],
-        3200,
+        7200,
         model=creative_model,
     )
     res = _parse_json(raw)
@@ -440,7 +477,14 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         }
         if item["on_screen_text"].lower() in ("none", "n/a", "null", "-"):
             item["on_screen_text"] = ""
-        item["seconds"] = max(1, min(60, int(float(s.get("seconds", 3)))))
+        try:
+            item["seconds"] = max(1, min(180, round(float(s.get("seconds", 3)))))
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(502, "Invalid scene timing. Please regenerate the storyboard.")
+        if isinstance(s.get("render"), dict):
+            item["render"] = render_plan(s["render"])
+        if isinstance(s.get("audio"), dict):
+            item["audio"] = s["audio"]
         scenes.append(item)
     if not scenes:
         raise HTTPException(502, "AI returned an empty storyboard.")
@@ -448,25 +492,25 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
     # Align total duration to requested duration (from slots or brief)
     target_secs = int(brief.get("duration_seconds") or 15)
     slot_dur = str((brief.get("slots") or {}).get("duration") or "")
-    digits = "".join(ch for ch in slot_dur if ch.isdigit())
-    if digits:
-        target_secs = max(5, min(180, int(digits)))
+    target_secs = duration_seconds(slot_dur, target_secs)
+    if len(scenes) > target_secs:
+        raise HTTPException(502, "Too many scenes for the requested duration. Please regenerate.")
     diff = target_secs - sum(s["seconds"] for s in scenes)
-    idx = 0
-    while diff != 0 and scenes:
-        step = 1 if diff > 0 else -1
-        if scenes[idx % len(scenes)]["seconds"] + step >= 1:
-            scenes[idx % len(scenes)]["seconds"] += step
+    while diff:
+        for scene in scenes:
+            if not diff:
+                break
+            if diff < 0 and scene["seconds"] == 1:
+                continue
+            step = 1 if diff > 0 else -1
+            scene["seconds"] += step
             diff -= step
-        idx += 1
-        if idx > 120:
-            break
     return {
         "summary": str(res.get("summary", ""))[:1200],
         "hook_strategy": str(res.get("hook_strategy", ""))[:400],
         "color_lighting": str(res.get("color_lighting", ""))[:400],
         "music_style": str(res.get("music_style", ""))[:300],
-        "scenes": scenes,
+        "scenes": normalize_audio(scenes),
     }
 
 
@@ -627,6 +671,10 @@ def build_2d_animation_plan(
                     fallback[i]["narration"] = str(f["narration"])[:160]
                 if f.get("voice_gender") in ("female", "male"):
                     fallback[i]["voice_gender"] = f["voice_gender"]
+                if isinstance(sc.get("audio"), dict):
+                    fallback[i]["audio"] = sc["audio"]
+                    fallback[i]["narration"] = ""
+                    fallback[i]["sfx_cue"] = "none"
                 fallback[i]["svg_markup"] = clean_svg
                 fallback[i]["model_used"] = used_model
                 if on_progress:

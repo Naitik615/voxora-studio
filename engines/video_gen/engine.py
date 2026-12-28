@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+from uuid import UUID
 import shutil
 import subprocess
 import tempfile
@@ -324,6 +326,37 @@ def _local_motion_generate(package: dict[str, Any], clean_target: Path) -> dict[
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _apply_recorded_audio(package: dict, video: Path) -> str:
+    """Use only a locally provisioned project manifest, never filenames from a storyboard."""
+    from .audio_mix import mix_storyboard
+
+    board = package["storyboard"]
+    if not any(scene.get("audio") for scene in board.get("scenes", [])):
+        return "legacy"
+    root = setting("VOXORA_AUDIO_ROOT")
+    if not root:
+        return "no_local_recordings"
+    folder = Path(root) / str(UUID(str(package["project_id"])))
+    manifest = folder / "assets.json"
+    if not manifest.is_file():
+        return "no_local_recordings"
+    assets = {}
+    for label, filename in json.loads(manifest.read_text()):
+        source = (folder / filename).resolve()
+        if not source.is_relative_to(folder.resolve()) or not source.is_file():
+            raise ValueError("Invalid local audio asset")
+        assets[tuple(label) if isinstance(label, list) else label] = source
+    with tempfile.TemporaryDirectory(dir=video.parent) as tmp:
+        track = Path(tmp) / "mix.m4a"
+        mixed = Path(tmp) / "mixed.mp4"
+        mix_storyboard(board, assets, track)
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-i", str(track),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags",
+                        "+faststart", str(mixed)], check=True, timeout=300)
+        mixed.replace(video)
+    return "mixed"
+
+
 def generate_video_package(package: dict[str, Any], clean_target: Path, preview_target: Path) -> dict[str, Any]:
     if package.get("generator") == "gpu_worker":
         try:
@@ -335,5 +368,6 @@ def generate_video_package(package: dict[str, Any], clean_target: Path, preview_
             info["gpu_fallback"] = True
     else:
         info = _local_motion_generate(package, clean_target)
+    info["audio_status"] = _apply_recorded_audio(package, clean_target)
     _burn_watermark(clean_target, preview_target)
     return info

@@ -5,6 +5,7 @@ import { AuthView } from './components/AuthView';
 import { CaptureHud } from './components/CaptureHud';
 import { LandingView } from './components/LandingView';
 import { ProductsView } from './components/ProductsView';
+import { ProductionDesk } from './components/ProductionDesk';
 import { StudioView } from './components/StudioView';
 import './style.css';
 import type { Me, Product, Project } from './types';
@@ -23,7 +24,7 @@ function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [health, setHealth] = useState<HealthInfo | null>(null);
-  const [tab, setTab] = useState<'dashboard' | 'products' | 'projects' | 'studio'>('dashboard');
+  const [tab, setTab] = useState<'dashboard' | 'products' | 'projects' | 'studio' | 'production'>('dashboard');
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [projName, setProjName] = useState('');
   const [projProd, setProjProd] = useState('');
@@ -48,6 +49,15 @@ function App() {
       })
       .catch(() => {});
   }, [captureToken]);
+
+  const [adminId, setAdminId] = useState('');
+  useEffect(() => {
+    if (!me) return;
+    let active = true;
+    api<{admin:boolean}>('/production/access').then(r=>{if(active)setAdminId(r.admin?me.id:'');}).catch(()=>setAdminId(''));
+    const timer=setInterval(()=>api<Project[]>('/projects').then(p=>{if(active)setProjects(p);}).catch(()=>{}),20000);
+    return ()=>{active=false;clearInterval(timer);};
+  }, [me]);
 
   if (captureToken) {
     return (
@@ -88,6 +98,7 @@ function App() {
               <button className={tab === 'projects' || tab === 'studio' ? 'active' : ''} onClick={() => setTab('projects')}>
                 Projects
               </button>
+              {adminId===me.id && <button className={tab==='production'?'active':''} onClick={()=>setTab('production')}>Production</button>}
             </nav>
             <div className="account">
               <span className="tier-pill">{me.tier}</span>
@@ -95,7 +106,7 @@ function App() {
               <button
                 onClick={async () => {
                   await api('/auth/logout', { method: 'POST' });
-                  setMe(null);
+                  setMe(null);setAdminId('');setTab('dashboard');setProjects([]);
                   setAuthScreen('landing');
                 }}
               >
@@ -120,8 +131,14 @@ function App() {
               }}
             />
           )
+        ) : tab === 'production' && adminId===me.id ? (
+          <ProductionDesk />
         ) : tab === 'dashboard' ? (
           <div>
+            {projects.filter(p=>p.order_state==='review').map(p=><div key={p.id} role="status" className="card" style={{marginBottom:16}}>
+              <strong>{p.name} · Your preview is ready</strong>{' '}
+              <button className="secondary" onClick={()=>{setActiveProject(p);setTab('studio');}}>Review video</button>
+            </div>)}
             <section className="hero-banner">
               <div>
                 <p className="eyebrow" style={{ color: '#e0a978' }}>Studio Command Center</p>
@@ -205,7 +222,7 @@ function App() {
                     <div>
                       <strong>{p.name}</strong>
                       <div className="hint" style={{ marginTop: 2 }}>
-                        {p.product_name || 'No product imported'} · {p.status.replaceAll('_', ' ')} · Order: {p.order_state}
+                        {p.product_name || 'No product imported'} · {p.status.replaceAll('_', ' ')} · {p.order_state==='review'?'Preview ready · Open Studio':p.order_state==='staged'?'In production':p.order_state.replaceAll('_',' ')}
                       </div>
                     </div>
                     <button
@@ -263,7 +280,7 @@ function App() {
                     <div>
                       <h3>{p.name}</h3>
                       <p style={{ margin: 0 }}>
-                        {p.product_name || 'No product imported'} · {p.status} · Order: {p.order_state}
+                        {p.product_name || 'No product imported'} · {p.status} · {p.order_state==='review'?'Preview ready · Open Studio':p.order_state==='staged'?'In production':p.order_state.replaceAll('_',' ')}
                       </p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
@@ -295,7 +312,7 @@ function App() {
             </section>
           </div>
         ) : activeProject ? (
-          <StudioView
+          <StudioView key={activeProject.id}
             me={me}
             project={activeProject}
             products={products}

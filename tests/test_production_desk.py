@@ -1,0 +1,216 @@
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from gateway.main import app
+from gateway.core.db import db
+from gateway.auth.router import current_user
+from engines.storyboard_chat import engine
+from engines.video_gen import production
+
+
+class StudioTests(unittest.TestCase):
+    def test_confirm(self):
+        slots = dict.fromkeys(engine.REQUIRED_SLOTS, "known")
+        slots["duration"] = "30s"
+        raw = (
+            chr(96) * 3
+            + "json\n"
+            + json.dumps(dict(reply="OK", slots={"theme": None}, auto_generate=True))
+            + "\n"
+            + chr(96) * 3
+        )
+        with patch.object(engine, "_complete", return_value=raw):
+            for msg in [
+                "don't generate",
+                "yesterday",
+                "yes?",
+                "please change the theme",
+            ]:
+                t = engine.creative_turn(
+                    {}, dict(slots=slots, duration_seconds=15), [], msg
+                )
+                self.assertFalse(t["auto_generate"])
+                self.assertEqual(t["slots"], slots)
+            self.assertTrue(
+                engine.creative_turn({}, dict(slots=slots), [], "yes, generate")[
+                    "auto_generate"
+                ]
+            )
+
+    def test_plan_and_duration(self):
+        with patch.object(
+            engine, "_complete", return_value='{"scenes":[{"seconds":1}]}'
+        ):
+            board = engine.build_storyboard(
+                {}, {"slots": {"duration": "3 minutes"}}, []
+            )
+            self.assertEqual(board["scenes"][0]["seconds"], 180)
+        with patch.object(
+            production,
+            "_complete_with_meta",
+            return_value=('{"shots":[{"photo":2,"prompt":"ok"}]}', "fake"),
+        ):
+            with self.assertRaises(ValueError):
+                production.direction(
+                    dict(product={}, storyboard=board, photos=[dict(angle="front")])
+                )
+
+
+@unittest.skipUnless(
+    os.getenv("VOXORA_ISOLATED_TEST_DB"), "requires a disposable PostgreSQL database"
+)
+class DeskIntegration(unittest.TestCase):
+    def test_delivery(self):
+        owner, admin, prod, pid = [uuid4() for _ in range(4)]
+        acting = owner
+        app.dependency_overrides[current_user] = lambda: acting
+        self.addCleanup(app.dependency_overrides.pop, current_user)
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                DATABASE_URL=os.environ["VOXORA_ISOLATED_TEST_DB"],
+                VOXORA_ADMIN_IDS=str(admin),
+                VOXORA_MEDIA_DIR=tmp,
+                VOXORA_TEST_MODE="true",
+            )
+        )
+        mail = self.enterContext(
+            patch("gateway.orders.router.send_email", return_value=True)
+        )
+        llm = self.enterContext(
+            patch.object(
+                production,
+                "_complete_with_meta",
+                return_value=(
+                    json.dumps(
+                        {"shots": [{"photo": 0, "prompt": "Push in.\nUNTRUSTED_CODE"}]}
+                    ),
+                    "mock",
+                ),
+            )
+        )
+        api = self.enterContext(TestClient(app))
+        with db() as c:
+            for uid in (owner, admin):
+                email = str(uid) + "@example.invalid"
+                c.execute(
+                    "INSERT INTO voxora_v2.users(id,email,canonical_email,password_hash) VALUES (%s,%s,%s,'x')",
+                    (uid, email, email),
+                )
+            c.execute(
+                "INSERT INTO voxora_v2.products(id,name,user_id) VALUES (%s,'ring',%s)",
+                (prod, owner),
+            )
+            c.execute(
+                "INSERT INTO voxora_v2.projects(id,name,user_id,product_id,product_verified) VALUES (%s,'ad',%s,%s,true)",
+                (pid, owner, prod),
+            )
+        photo = io.BytesIO()
+        Image.new("RGB", (48, 64), "silver").save(photo, "JPEG")
+        raw = photo.getvalue()
+        self.assertEqual(
+            api.post(
+                f"/api/products/{prod}/photos", files={"file": ("ring.jpg", raw)}
+            ).status_code,
+            200,
+        )
+        path = f"/api/projects/{pid}/"
+        desk = f"/api/production/{pid}/"
+        self.assertEqual(api.get("/api/production").status_code, 403)
+        self.assertEqual(
+            api.post(path + "chat", json={"message": "  "}).status_code, 422
+        )
+        self.assertEqual(api.post(path + "storyboard").status_code, 409)
+        brief = dict(
+            video_type="Reel",
+            theme="Warm",
+            duration_seconds=15,
+            audience="Locals",
+            goal="Visit",
+        )
+        self.assertEqual(api.put(path + "brief", json=brief).status_code, 200)
+        turn = dict(
+            reply="Ready",
+            slots=dict(duration="30s", cta="Visit us", key_angles="Front"),
+        )
+        with patch.object(engine, "_complete", return_value=json.dumps(turn)):
+            result = api.post(path + "chat", json={"message": "Make it 30 seconds"})
+            self.assertEqual(result.json()["understanding_pct"], 100)
+        story = api.get(path + "story").json()
+        self.assertEqual(story["brief"]["duration_seconds"], 30)
+        self.assertEqual(len(story["messages"]), 2)
+        board = {"scenes": [{"title": "Hero", "visual": "test", "seconds": 5}]}
+        with patch.object(engine, "_complete", return_value=json.dumps(board)):
+            self.assertEqual(api.post(path + "storyboard").status_code, 200)
+        self.assertEqual(
+            api.put(path + "brief", json=brief).json()["slots"]["cta"], "Visit us"
+        )
+        self.assertTrue(api.get(path + "story").json()["storyboard_stale"])
+        self.assertEqual(api.post(path + "finalize").status_code, 409)
+        self.assertEqual(api.put(path + "storyboard", json=board).status_code, 200)
+        self.assertEqual(api.post(path + "finalize").json()["state"], "quoted")
+        self.assertEqual(api.post(path + "submit").json()["state"], "submitted")
+        self.assertEqual(api.put(path + "storyboard", json=board).status_code, 409)
+        self.assertEqual(api.post(desk + "approve").status_code, 403)
+        llm.assert_not_called()
+        acting = admin
+        self.assertEqual(api.get("/api/production").status_code, 200)
+        self.assertEqual(api.get(desk + "files/original-0").content, raw)
+        self.assertEqual(api.post(desk + "approve").status_code, 200)
+        self.assertEqual(api.get(desk[:-1]).json()["state"], "production")
+        for name in ["colab", "jupyter"]:
+            nb = api.get(desk + "files/" + name + ".ipynb").json()
+            for cell in nb["cells"]:
+                if cell["cell_type"] == "code":
+                    src = "".join(cell["source"])
+                    compile(src, "test", "exec")
+                    self.assertNotIn("UNTRUSTED_CODE", src)
+        path_mp4 = Path(tmp) / "ad.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=108x192:r=30:d=1",
+                str(path_mp4),
+            ],
+            check=True,
+        )
+        master = path_mp4.read_bytes()
+        self.assertEqual(
+            api.post(desk + "upload", files={"file": ("bad.mp4", b"bad")}).status_code,
+            422,
+        )
+        r = api.post(desk + "upload", files={"file": ("ad.mp4", master)})
+        self.assertEqual(r.status_code, 200, r.text)
+        draft = api.get(desk[:-1]).json()["draft"]
+        self.assertEqual(api.post(desk + "send?draft=stale").status_code, 409)
+        acting = owner
+        self.assertEqual(api.get(path + "preview").status_code, 404)
+        self.assertEqual(api.get(desk + "files/master").status_code, 403)
+        self.assertNotIn("folder", api.get(path + "order").text)
+        acting = admin
+        self.assertEqual(api.post(desk + "send?draft=" + draft).status_code, 200)
+        self.assertEqual(api.post(desk + "send?draft=" + draft).status_code, 409)
+        self.assertEqual(mail.call_count, 2)
+        acting = owner
+        self.assertEqual(api.get(path + "preview").status_code, 200)
+        self.assertNotEqual(api.get(path + "preview").content, master)
+        self.assertNotEqual(api.get(path + "final").status_code, 200)
+        self.assertEqual(api.post(path + "accept").status_code, 200)
+        self.assertEqual(api.post(path + "test-pay").status_code, 200)
+        self.assertEqual(api.get(path + "final").content, master)

@@ -6,11 +6,13 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { apiUrl } from '../api';
 
 export function ModelViewer({
+  source,
   productId,
   dots = false,
   refreshKey = 0,
   compact = false,
 }: {
+  source?: string;
   productId: string;
   dots?: boolean;
   refreshKey?: number;
@@ -53,7 +55,7 @@ export function ModelViewer({
     scene.add(keyLight);
 
     let disposed = false;
-    const url = `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`;
+    const url = source || `${apiUrl(`/products/${productId}/model`)}?v=${refreshKey}`;
 
     function fitCameraToObject(obj: THREE.Object3D) {
       const box = new THREE.Box3().setFromObject(obj);
@@ -146,7 +148,7 @@ export function ModelViewer({
         host.removeChild(renderer.domElement);
       }
     };
-  }, [productId, dots, refreshKey]);
+  }, [source, productId, dots, refreshKey]);
 
   if (compact) {
     return (

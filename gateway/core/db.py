@@ -209,3 +209,7 @@ def init_schema() -> None:
             "UPDATE voxora_v2.production_orders SET state='failed', issue='Server restarted during rendering.', updated_at=now() "
             "WHERE state IN ('queued','rendering')"
         )
+
+        c.execute("""UPDATE voxora_v2.production_orders SET state='submitted',
+            issue='Preparation interrupted. Retry approval.', updated_at=now()
+            WHERE state='preparing'""")

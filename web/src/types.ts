@@ -79,6 +79,7 @@ export type StoryState = {
     understanding_pct: number;
   };
   messages: { role: string; content: string }[];
+  storyboard_stale?: boolean;
   storyboard: Storyboard | null;
   storyboard_hash: string | null;
   quote: Quote;

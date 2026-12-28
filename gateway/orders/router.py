@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import logging
-from uuid import UUID
+from uuid import UUID, uuid4
+import shutil
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -14,8 +14,8 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from gateway.auth.router import current_user
-from gateway.core import jobs, storage
-from gateway.core.config import bool_setting, setting, test_mode
+from gateway.core import storage
+from gateway.core.config import setting, test_mode
 from gateway.core.db import db
 from gateway.core.mailer import send_email
 from gateway.projects.router import require_project
@@ -24,7 +24,17 @@ from gateway.studio.router import compute_quote
 router = APIRouter(prefix="/api", tags=["orders"])
 
 
-def _send_email(uid: UUID, pid: UUID, stage: str) -> None:
+def operator_ids() -> set[UUID]:
+    ids = set()
+    for item in setting("VOXORA_ADMIN_IDS").split(","):
+        try:
+            ids.add(UUID(item.strip()))
+        except ValueError:
+            continue
+    return ids
+
+
+def _send_email(uid: UUID, pid: UUID, stage: str) -> bool:
     origin = setting("VOXORA_PUBLIC_URL").rstrip("/") or "https://voxora-studio-mu.vercel.app"
     with db() as c:
         row = c.execute(
@@ -32,15 +42,15 @@ def _send_email(uid: UUID, pid: UUID, stage: str) -> None:
             (uid, pid),
         ).fetchone()
     if not row:
-        return
+        return False
     email, name = row
     subjects = {
-        "submitted": ("Voxora order confirmed", f"Your video generation order for '{name}' has started."),
+        "submitted": ("Voxora order confirmed", f"Your request for '{name}' is awaiting studio review."),
         "review": ("Your Voxora preview is ready", f"The watermarked preview for '{name}' is ready to review."),
         "paid": ("Your Voxora clean video is ready", f"Payment verified! Download your clean video for '{name}'."),
     }
     subject, body = subjects.get(stage, ("Voxora update", f"Update for '{name}'."))
-    send_email(email, subject, f"{body}\n\nStudio: {origin}/", idempotency_key=f"voxora-{stage}-{pid}")
+    return send_email(email, subject, f"{body}\n\nStudio: {origin}/", idempotency_key=f"voxora-{stage}-{pid}")
 
 
 def _order_row(c, pid: UUID):
@@ -60,8 +70,8 @@ def _order_dict(row) -> dict:
         "amount_paise": row[1],
         "currency": row[2],
         "generator": row[3],
-        "issue": row[4],
-        "details": row[5],
+        "issue": row[4] if row[0] == "failed" else None,
+        "details": {"seconds": (row[5] or {}).get("seconds")},
         "payment_ref": row[6],
         "storyboard_hash": row[8],
         "test_mode": test_mode(),
@@ -79,20 +89,24 @@ def get_order(pid: UUID, uid: UUID = Depends(current_user)):
 def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         proj = require_project(c, pid, uid)
+        c.execute("SELECT id FROM voxora_v2.projects WHERE id=%s FOR UPDATE", (pid,))
         board_row = c.execute(
-            "SELECT storyboard_hash, content FROM voxora_v2.storyboards WHERE project_id=%s",
+            """SELECT s.storyboard_hash, s.content, COALESCE(b.updated_at>s.updated_at,false)
+               FROM voxora_v2.storyboards s LEFT JOIN voxora_v2.briefs b ON b.project_id=s.project_id
+               WHERE s.project_id=%s""",
             (pid,),
         ).fetchone()
-        if not proj[2] or not board_row:
+        if not proj[2] or not proj[3] or not board_row:
             raise HTTPException(409, "Import a product and generate a storyboard first.")
         current = _order_row(c, pid)
         if current and current[0] not in ("quoted", "failed"):
             raise HTTPException(409, "This order has already been submitted.")
 
-        board_hash, board = board_row
+        board_hash, board, stale = board_row
+        if stale:
+            raise HTTPException(409, "The direction has changed. Regenerate the storyboard before locking the quote.")
         quote = compute_quote(board)
-        use_gpu = bool(setting("GPU_URL")) and (not test_mode() or bool_setting("VOXORA_TEST_GPU", False))
-        generator = "gpu_worker" if use_gpu else "local_photo_motion"
+        generator = "operator"
         c.execute(
             """INSERT INTO voxora_v2.production_orders
                (project_id, storyboard_hash, state, amount_paise, currency, generator, details)
@@ -107,7 +121,7 @@ def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
                 quote["amount_paise"],
                 quote["currency"],
                 generator,
-                Jsonb({"seconds": quote["seconds"], "storyboard": board, "test": test_mode()}),
+                Jsonb({"product_id": str(proj[2]), "seconds": quote["seconds"], "storyboard": board, "test": test_mode()}),
             ),
         )
         return _order_dict(_order_row(c, pid))
@@ -115,74 +129,45 @@ def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
 
 @router.post("/projects/{pid}/submit")
 def submit_order(pid: UUID, uid: UUID = Depends(current_user)):
-    from gateway.core.remote_engines import run_video_gen
-
+    if not operator_ids():
+        raise HTTPException(503, "Studio submissions are unavailable until an operator is assigned.")
     with db() as c:
+        c.execute("SELECT id FROM voxora_v2.projects WHERE id=%s AND user_id=%s FOR UPDATE", (pid,uid))
         proj = require_project(c, pid, uid)
         row = _order_row(c, pid)
         if not row or row[0] != "quoted":
             raise HTTPException(409, "Finalize and review your quote first.")
-        product_id = proj[2]
-        prod = c.execute("SELECT name, description FROM voxora_v2.products WHERE id=%s", (product_id,)).fetchone()
-        prof = c.execute("SELECT details FROM voxora_v2.product_profiles WHERE product_id=%s", (product_id,)).fetchone()
-        model_row = c.execute("SELECT storage_key FROM voxora_v2.product_models WHERE product_id=%s", (product_id,)).fetchone()
-        photo_rows = c.execute(
-            "SELECT angle, azimuth_deg, storage_key FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at LIMIT 8",
-            (product_id,),
-        ).fetchall()
-        if not photo_rows:
-            raise HTTPException(409, "Upload product photos first.")
-
-        c.execute(
-            "UPDATE voxora_v2.production_orders SET state='queued', updated_at=now() WHERE project_id=%s",
-            (pid,),
-        )
-        generator = row[3]
-        board = (row[5] or {}).get("storyboard") or {}
-
-    preview_key = f"{uid}/projects/{pid}/preview.mp4"
-    final_key = f"{uid}/projects/{pid}/final.mp4"
-    package = {
-        "project_id": str(pid),
-        "generator": generator,
-        "product": {
-            "name": prod[0] if prod else "",
-            "description": prod[1] if prod else "",
-            "profile": prof[0] if prof else {},
-        },
-        "photos": [{"angle": r[0], "azimuth_deg": r[1], "path": str(storage.get_path(r[2]))} for r in photo_rows],
-        "model_glb_path": str(storage.get_path(model_row[0])) if model_row else None,
-        "storyboard": board,
-    }
-
-    def _run(_job_id: UUID, _payload: dict) -> dict:
-        with db() as conn:
-            conn.execute(
-                "UPDATE voxora_v2.production_orders SET state='rendering', updated_at=now() WHERE project_id=%s",
-                (pid,),
-            )
+        details = row[5]
+        product = proj[2]
+        current = c.execute("SELECT storyboard_hash FROM voxora_v2.storyboards WHERE project_id=%s", (pid,)).fetchone()
+        if not current or current[0] != row[8] or details.get("product_id",str(product)) != str(product):
+            raise HTTPException(409, "The project changed. Refresh the quote.")
+        prod = c.execute("""SELECT p.name,p.description,f.details,m.storage_key FROM voxora_v2.products p
+            LEFT JOIN voxora_v2.product_profiles f ON f.product_id=p.id
+            LEFT JOIN voxora_v2.product_models m ON m.product_id=p.id WHERE p.id=%s AND p.user_id=%s""",(product,uid)).fetchone()
+        photos = c.execute("""SELECT filename, angle, storage_key FROM voxora_v2.product_photos
+            WHERE product_id=%s ORDER BY created_at,id""",(product,)).fetchall()
+        if not prod or not photos:
+            raise HTTPException(409, "Upload product photographs first.")
+        folder = f"{uid}/projects/{pid}/submission-{uuid4()}"
+        originals = set()
         try:
-            info = run_video_gen(package, storage.get_path(final_key), storage.get_path(preview_key))
-            with db() as conn:
-                conn.execute(
-                    """UPDATE voxora_v2.production_orders
-                       SET state='review', preview_key=%s, final_key=%s, details=%s, issue=NULL, updated_at=now()
-                       WHERE project_id=%s""",
-                    (preview_key, final_key, Jsonb(info), pid),
-                )
-            _send_email(uid, pid, "review")
-            return info
-        except Exception as exc:
-            with db() as conn:
-                conn.execute(
-                    "UPDATE voxora_v2.production_orders SET state='failed', issue=%s, updated_at=now() WHERE project_id=%s",
-                    (str(exc)[:300], pid),
-                )
-            raise
-
-    _send_email(uid, pid, "submitted")
-    job_id = jobs.enqueue("video_gen", pid, uid, {"generator": generator}, _run)
-    return {"state": "queued", "job_id": str(job_id)}
+            for i, (_,_,key) in enumerate(photos):
+                shutil.copyfile(storage.get_path(key),storage.get_path(f"{folder}/photo-{i}"))
+                if storage.exists(key+".original"):
+                    shutil.copyfile(storage.get_path(key+".original"),storage.get_path(f"{folder}/original-{i}"))
+                    originals.add(i)
+            if prod[3]:
+                shutil.copyfile(storage.get_path(prod[3]),storage.get_path(f"{folder}/model.glb"))
+        except OSError as exc:
+            shutil.rmtree(storage.get_path(folder),ignore_errors=True)
+            raise HTTPException(409,"Could not preserve the product files. Check storage and retry.") from exc
+        details.update(folder=folder,product=dict(name=prod[0],description=prod[1],profile=prod[2] or {}),
+                       photos=[dict(filename=f,angle=a,original=i in originals) for i,(f,a,_) in enumerate(photos)],model=bool(prod[3]))
+        c.execute("""UPDATE voxora_v2.production_orders SET state='submitted',generator='operator',details=%s,
+            updated_at=now() WHERE project_id=%s""", (Jsonb(details),pid))
+    _send_email(uid,pid,"submitted")
+    return {"state":"submitted"}
 
 
 @router.get("/projects/{pid}/preview")

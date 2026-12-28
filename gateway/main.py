@@ -10,6 +10,7 @@ from gateway.auth.router import router as auth_router
 from gateway.core.config import DATA_DIR, media_root, setting, test_mode
 from gateway.core.capabilities import local_capabilities
 from gateway.core.db import db, init_schema
+from gateway.orders.admin import router as production_router
 from gateway.orders.router import router as orders_router
 from gateway.products.router import router as products_router
 from gateway.projects.router import router as projects_router
@@ -104,3 +105,5 @@ app.include_router(products_router)
 app.include_router(projects_router)
 app.include_router(studio_router)
 app.include_router(orders_router)
+
+app.include_router(production_router)

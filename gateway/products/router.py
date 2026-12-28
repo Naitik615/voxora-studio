@@ -102,6 +102,9 @@ def update_product(pid: UUID, body: ProductIn, uid: UUID = Depends(current_user)
 def delete_product(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         _require_product(c, pid, uid)
+        if c.execute("""SELECT 1 FROM voxora_v2.projects p JOIN voxora_v2.production_orders o
+                ON o.project_id=p.id WHERE p.product_id=%s AND o.state NOT IN ('failed','quoted')""",(pid,)).fetchone():
+            raise HTTPException(409, "This product belongs to a submitted project.")
         c.execute("DELETE FROM voxora_v2.products WHERE id=%s", (pid,))
     return {"ok": True}
 
@@ -130,6 +133,7 @@ def _save_photo(
     im.save(buf, format="PNG")
     photo_id = uuid4()
     key = f"{uid}/products/{pid}/photos/{photo_id}.png"
+    storage.put_bytes(key + ".original", raw)
     storage.put_bytes(key, buf.getvalue())
 
     with db() as c:

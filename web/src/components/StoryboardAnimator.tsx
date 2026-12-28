@@ -2,7 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiUrl } from '../api';
 import { ModelViewer } from './ModelViewer';
 
+export type SceneAudio = {
+  dialogue: {speaker:string; voice:string; language:string; text:string; delivery:string; start:number; end:number}[];
+  effects: {cue:string; start:number; end:number; db:number}[];
+  music:string; music_db:number; duck_db:number;
+};
+
 export type AnimFrame = {
+  audio?: SceneAudio;
   title: string;
   seconds: number;
   motif: string;
@@ -75,7 +82,7 @@ export function StoryboardAnimator({
   const [soundOn, setSoundOn] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const lastAudioSceneRef = useRef<number>(-1);
+
 
   const totalSeconds = useMemo(
     () => Math.max(1, frames.reduce((acc, f) => acc + Math.max(1, f.seconds || 3), 0)),
@@ -112,31 +119,48 @@ export function StoryboardAnimator({
 
   const cur = frames[activeIdx];
 
-  // Trigger scene SFX + voiceover + warm ambient pad when sound is enabled
+  // Preview speech and timed effects. Final music comes from the recorded mix.
+  const position = useRef(0);
+  position.current = localT;
   useEffect(() => {
-    if (!cur || !soundOn || !playing) {
-      lastAudioSceneRef.current = -1;
-      window.speechSynthesis?.cancel();
-      return;
-    }
-    if (lastAudioSceneRef.current === activeIdx) return;
-    lastAudioSceneRef.current = activeIdx;
+    if (!cur || !soundOn || !playing) return;
     const ctx = audioCtxRef.current;
+    const timers: number[] = [];
+    const elapsedAtStart = position.current;
+    const at = (when:number, action:()=>void) => {
+      timers.push(window.setTimeout(action, Math.max(0, when-elapsedAtStart)*1000));
+    };
+    const stop = () => {
+      timers.forEach(id=>window.clearTimeout(id));
+      window.speechSynthesis?.cancel();
+    };
+    if (cur.audio) {
+      for (const effect of cur.audio.effects) {
+        if (ctx && effect.start >= elapsedAtStart - .1) at(effect.start, () => {
+          const cue = effect.cue.toLowerCase().match(/tick|click|shimmer|chime/)?.[0];
+          if (cue) playCueSfx(ctx, cue);
+        });
+      }
+      for (const line of cur.audio.dialogue) {
+        if (line.end <= elapsedAtStart || !window.speechSynthesis) continue;
+        at(line.start, () => {
+          const u = new SpeechSynthesisUtterance(line.text);
+          u.lang = line.language;
+          const voices = window.speechSynthesis.getVoices().filter(v => v.lang.split('-')[0] === line.language.split('-')[0]);
+          const names = line.voice === 'male' ? /\b(male|rishi|ravi|daniel|alex|david|mark|aaron|fred)\b/i
+            : line.voice === 'female' ? /\b(female|veena|heera|samantha|zira|karen|moira|victoria)\b/i : null;
+          const match = voices.find(v => names?.test(v.name));
+          if (match) u.voice = match;
+          window.speechSynthesis.speak(u);
+        });
+        at(line.end, () => window.speechSynthesis.cancel());
+      }
+      return stop;
+    }
     if (ctx) {
       if (cur.sfx_cue && cur.sfx_cue !== 'none') {
         playCueSfx(ctx, cur.sfx_cue);
       }
-      // Subtle warm ambient pad per scene so transitions feel continuous
-      const padOsc = ctx.createOscillator();
-      const padGain = ctx.createGain();
-      padOsc.type = 'sine';
-      padOsc.frequency.value = activeIdx % 2 === 0 ? 220 : 261.63;
-      padGain.gain.setValueAtTime(0.001, ctx.currentTime);
-      padGain.gain.linearRampToValueAtTime(0.018, ctx.currentTime + 0.4);
-      padGain.gain.exponentialRampToValueAtTime(0.0008, ctx.currentTime + Math.max(1.2, cur.seconds - 0.2));
-      padOsc.connect(padGain).connect(ctx.destination);
-      padOsc.start(ctx.currentTime);
-      padOsc.stop(ctx.currentTime + Math.max(1.3, cur.seconds));
     }
     const line = (cur.narration || '').trim();
     if (line && 'speechSynthesis' in window) {
@@ -146,6 +170,7 @@ export function StoryboardAnimator({
       u.pitch = cur.voice_gender === 'male' ? 0.88 : 1.08;
       window.speechSynthesis.speak(u);
     }
+    return stop;
   }, [activeIdx, soundOn, playing, cur]);
 
   if (!frames.length || !cur) return null;

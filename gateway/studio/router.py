@@ -14,7 +14,7 @@ from gateway.auth.router import current_user
 from gateway.core import jobs, remote_engines, storage
 from gateway.core.config import int_setting, setting, test_mode
 from gateway.core.db import db
-from gateway.projects.router import require_project
+from gateway.projects.router import require_project, ensure_editable
 
 router = APIRouter(prefix="/api", tags=["studio"])
 
@@ -32,6 +32,9 @@ class ChatIn(BaseModel):
 
 
 class StoryboardIn(BaseModel):
+    hook_strategy: str = Field(default="", max_length=400)
+    color_lighting: str = Field(default="", max_length=400)
+    music_style: str = Field(default="", max_length=300)
     summary: str = Field(default="", max_length=1200)
     scenes: list[dict] = Field(min_length=1, max_length=12)
 
@@ -43,7 +46,7 @@ def compute_storyboard_hash(board: dict) -> str:
 
 def compute_quote(board: dict | None, duration_fallback: int = 15, quality: str = "standard") -> dict:
     scenes = (board or {}).get("scenes") or []
-    secs = sum(max(1, min(30, int(float(s.get("seconds", 3))))) for s in scenes) if scenes else duration_fallback
+    secs = sum(max(1, min(180, int(float(s.get("seconds", 3))))) for s in scenes) if scenes else duration_fallback
     if test_mode():
         base = int_setting("VOXORA_TEST_BASE_INR", 49)
         per_sec = int_setting("VOXORA_TEST_PER_SECOND_INR", 5)
@@ -108,7 +111,9 @@ def save_brief(pid: UUID, body: BriefIn, uid: UUID = Depends(current_user)):
 
     with db() as c:
         require_project(c, pid, uid)
-        slots, pct = compute_understanding(body.model_dump(), {})
+        ensure_editable(c,pid)
+        prior = c.execute("SELECT slots FROM voxora_v2.briefs WHERE project_id=%s", (pid,)).fetchone()
+        slots, pct = compute_understanding(body.model_dump(), prior[0] if prior else {})
         c.execute(
             """INSERT INTO voxora_v2.briefs
                (project_id, video_type, duration_seconds, theme, audience, goal, slots, understanding_pct)
@@ -116,7 +121,7 @@ def save_brief(pid: UUID, body: BriefIn, uid: UUID = Depends(current_user)):
                ON CONFLICT (project_id) DO UPDATE
                SET video_type=excluded.video_type, duration_seconds=excluded.duration_seconds,
                    theme=excluded.theme, audience=excluded.audience, goal=excluded.goal,
-                   slots=excluded.slots, understanding_pct=GREATEST(voxora_v2.briefs.understanding_pct, excluded.understanding_pct),
+                   slots=excluded.slots, understanding_pct=excluded.understanding_pct,
                    updated_at=now()""",
             (pid, body.video_type, body.duration_seconds, body.theme, body.audience, body.goal, Jsonb(slots), pct),
         )
@@ -128,7 +133,9 @@ def get_story(pid: UUID, uid: UUID = Depends(current_user)):
     profile, brief, history, has_profile = _story_context(pid, uid)
     with db() as c:
         row = c.execute(
-            "SELECT storyboard_hash, content FROM voxora_v2.storyboards WHERE project_id=%s",
+            """SELECT s.storyboard_hash, s.content, COALESCE(b.updated_at>s.updated_at,false)
+               FROM voxora_v2.storyboards s LEFT JOIN voxora_v2.briefs b ON b.project_id=s.project_id
+               WHERE s.project_id=%s""",
             (pid,),
         ).fetchone()
     board = row[1] if row else None
@@ -139,6 +146,7 @@ def get_story(pid: UUID, uid: UUID = Depends(current_user)):
         "brief": brief,
         "messages": history,
         "storyboard": board,
+        "storyboard_stale": bool(row and row[2]),
         "storyboard_hash": board_hash,
         "quote": compute_quote(board, brief["duration_seconds"]),
     }
@@ -146,12 +154,16 @@ def get_story(pid: UUID, uid: UUID = Depends(current_user)):
 
 @router.post("/projects/{pid}/chat")
 def studio_chat(pid: UUID, body: ChatIn, uid: UUID = Depends(current_user)):
-    from engines.storyboard_chat.engine import creative_turn
+    from engines.storyboard_chat.engine import creative_turn, duration_seconds
 
     profile, brief, history, _ = _story_context(pid, uid)
+    if not body.message.strip():
+        raise HTTPException(422, "Enter a message.")
     turn = creative_turn(profile, brief, history, body.message.strip())
+    seconds = duration_seconds(turn["slots"].get("duration", ""), brief["duration_seconds"])
 
     with db() as c:
+        ensure_editable(c,pid)
         c.execute(
             "INSERT INTO voxora_v2.story_messages (project_id, role, content) VALUES (%s, %s, %s)",
             (pid, "user", body.message.strip()),
@@ -161,11 +173,11 @@ def studio_chat(pid: UUID, body: ChatIn, uid: UUID = Depends(current_user)):
             (pid, "assistant", turn["reply"]),
         )
         c.execute(
-            """INSERT INTO voxora_v2.briefs (project_id, slots, understanding_pct)
-               VALUES (%s, %s, %s)
+            """INSERT INTO voxora_v2.briefs (project_id, slots, understanding_pct, duration_seconds)
+               VALUES (%s, %s, %s, %s)
                ON CONFLICT (project_id) DO UPDATE
-               SET slots=excluded.slots, understanding_pct=excluded.understanding_pct, updated_at=now()""",
-            (pid, Jsonb(turn["slots"]), turn["understanding_pct"]),
+               SET slots=excluded.slots, understanding_pct=excluded.understanding_pct, duration_seconds=excluded.duration_seconds, updated_at=now()""",
+            (pid, Jsonb(turn["slots"]), turn["understanding_pct"], seconds),
         )
     return turn
 
@@ -175,11 +187,12 @@ def generate_storyboard(pid: UUID, uid: UUID = Depends(current_user)):
     from engines.storyboard_chat.engine import build_storyboard
 
     profile, brief, history, _ = _story_context(pid, uid)
-    if brief["understanding_pct"] < 100 and not history:
+    if brief["understanding_pct"] < 100:
         raise HTTPException(409, "Complete the creative conversation until understanding reaches 100%.")
     board = build_storyboard(profile, brief, history)
     board_hash = compute_storyboard_hash(board)
     with db() as c:
+        ensure_editable(c,pid)
         c.execute(
             """INSERT INTO voxora_v2.storyboards (project_id, storyboard_hash, content)
                VALUES (%s, %s, %s)
@@ -193,10 +206,24 @@ def generate_storyboard(pid: UUID, uid: UUID = Depends(current_user)):
 
 @router.put("/projects/{pid}/storyboard")
 def update_storyboard(pid: UUID, body: StoryboardIn, uid: UUID = Depends(current_user)):
-    board = {"summary": body.summary, "scenes": body.scenes}
+    from engines.storyboard_chat.audio import normalize_audio
+    board = body.model_dump(exclude_unset=True)
+    board["summary"] = body.summary
+    try:
+        for scene in board["scenes"]:
+            seconds = float(scene["seconds"])
+            if not seconds.is_integer() or not 1 <= seconds <= 180:
+                raise ValueError
+            scene["seconds"] = int(seconds)
+        if sum(s["seconds"] for s in board["scenes"]) > 180:
+            raise ValueError
+        normalize_audio(board["scenes"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(422, "Use whole seconds per scene and at most 180 seconds total.") from exc
     board_hash = compute_storyboard_hash(board)
     with db() as c:
         require_project(c, pid, uid)
+        ensure_editable(c,pid)
         c.execute(
             """INSERT INTO voxora_v2.storyboards (project_id, storyboard_hash, content)
                VALUES (%s, %s, %s)

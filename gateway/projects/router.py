@@ -77,14 +77,26 @@ def create_project(body: ProjectIn, uid: UUID = Depends(current_user)):
     return {"id": str(pid), "status": status, "product_verified": verified}
 
 
+def ensure_editable(c, pid):
+    c.execute("SELECT id FROM voxora_v2.projects WHERE id=%s FOR UPDATE", (pid,))
+    order = c.execute("SELECT state FROM voxora_v2.production_orders WHERE project_id=%s", (pid,)).fetchone()
+    if order and order[0] in ("submitted","preparing","production","staged","review","awaiting_payment","paid","queued","rendering"):
+        raise HTTPException(409, "This production is locked. Use a new project for another version.")
+    if order and order[0] == "quoted":
+        c.execute("DELETE FROM voxora_v2.production_orders WHERE project_id=%s AND state='quoted'", (pid,))
+
+
 @router.put("/projects/{pid}/product")
 def link_product(pid: UUID, body: LinkProductIn, uid: UUID = Depends(current_user)):
     with db() as c:
         require_project(c, pid, uid)
+        ensure_editable(c, pid)
         if not c.execute(
             "SELECT 1 FROM voxora_v2.products WHERE id=%s AND user_id=%s", (body.product_id, uid)
         ).fetchone():
             raise HTTPException(404, "Product not found.")
+        for table in ("storyboards","briefs","story_messages"):
+            c.execute(f"DELETE FROM voxora_v2.{table} WHERE project_id=%s AND EXISTS (SELECT 1 FROM voxora_v2.projects WHERE id=%s AND product_id IS DISTINCT FROM %s)", (pid,pid,body.product_id))
         c.execute(
             "UPDATE voxora_v2.projects SET product_id=%s, product_verified=false WHERE id=%s",
             (body.product_id, pid),
@@ -109,5 +121,6 @@ def verify_product(pid: UUID, uid: UUID = Depends(current_user)):
 def delete_project(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         require_project(c, pid, uid)
+        ensure_editable(c, pid)
         c.execute("DELETE FROM voxora_v2.projects WHERE id=%s", (pid,))
     return {"ok": True}

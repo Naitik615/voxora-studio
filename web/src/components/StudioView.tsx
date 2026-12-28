@@ -33,11 +33,18 @@ export function StudioView({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
 
+  const locked = !['none','quoted','failed'].includes(order.state);
+
+  const chatLog = React.useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight;
+  }, [story?.messages.length]);
+
   async function loadStudio() {
     const o = await api<Order>(`/projects/${project.id}/order`);
     setOrder(o);
     if (verified) {
-      const s = await api<StoryState>(`/projects/${project.id}/story`).catch(() => null);
+      const s = await api<StoryState>(`/projects/${project.id}/story`);
       if (s) {
         setStory(s);
         setVideoType(s.brief.video_type);
@@ -59,14 +66,14 @@ export function StudioView({
   }, [selectedProd, project.product_id]);
 
   useEffect(() => {
-    loadStudio();
+    loadStudio().catch(e=>setNotice(String(e)));
   }, [project.id, verified]);
 
   useEffect(() => {
-    if (!['queued', 'rendering'].includes(order.state)) return;
+    if (!['queued', 'rendering','submitted','production','preparing','staged'].includes(order.state)) return;
     const t = setInterval(() => {
       api<Order>(`/projects/${project.id}/order`).then(setOrder).catch(() => {});
-    }, 2000);
+    }, 12000);
     return () => clearInterval(t);
   }, [order.state, project.id]);
 
@@ -77,7 +84,10 @@ export function StudioView({
     try {
       await api(`/projects/${project.id}/product`, jsonReq({ product_id: selectedProd }, 'PUT'));
       await api(`/projects/${project.id}/verify-product`, { method: 'POST' });
+      setStory(null);
+      setAnim2d(null);
       setVerified(true);
+      if (verified) await loadStudio();
       await onRefreshProjects();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Verification failed');
@@ -86,11 +96,18 @@ export function StudioView({
     }
   }
 
+  async function persistBrief() {
+    const brief = {video_type:videoType,duration_seconds:duration,theme,audience,goal};
+    if (!story || Object.entries(brief).some(([key,value])=>story.brief[key as keyof typeof story.brief]!==value)) {
+      await api(`/projects/${project.id}/brief`, jsonReq(brief, 'PUT'));
+    }
+  }
+
   async function saveBrief() {
     setBusy(true);
     setNotice('');
     try {
-      await api(`/projects/${project.id}/brief`, jsonReq({ video_type: videoType, duration_seconds: duration, theme, audience, goal }, 'PUT'));
+      await persistBrief();
       await loadStudio();
       setNotice('Brief saved.');
     } catch (e) {
@@ -105,13 +122,15 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
+      await persistBrief();
       const turn = await api<{ auto_generate?: boolean }>(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg }));
       setChatMsg('');
+      await loadStudio();
       if (turn.auto_generate) {
         await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
         setAnim2d(null);
+        await loadStudio();
       }
-      await loadStudio();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Chat request failed');
     } finally {
@@ -123,6 +142,7 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
+      await persistBrief();
       await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
       setAnim2d(null);
       await loadStudio();
@@ -184,6 +204,10 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
+      if (path === 'submit') {
+        const status = await api<{accepting?: boolean}>('/production/access').catch(() => null);
+        if (!status?.accepting) throw new Error('Studio submissions are temporarily unavailable. Your quote is saved.');
+      }
       await api(`/projects/${project.id}/${path}`, { method: 'POST' });
       setOrder(await api<Order>(`/projects/${project.id}/order`));
     } catch (e) {
@@ -254,7 +278,7 @@ export function StudioView({
                 </option>
               ))}
             </select>
-            <button className="primary" disabled={busy || !selectedProd} onClick={importAndVerify}>
+            <button className="primary" disabled={locked || busy || !selectedProd} onClick={importAndVerify}>
               {verified ? 'Switch Product' : 'Open Storyboard Studio'}
             </button>
           </div>
@@ -277,6 +301,8 @@ export function StudioView({
         <div className="studio-grid">
           <section className="card">
             <h2>Storyboard Studio</h2>
+            {locked && <p>This storyboard is locked for production.</p>}
+            <fieldset style={{border:0,padding:0,margin:0,minWidth:0}} disabled={locked || busy}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
               <span>AI Understanding</span>
               <strong>{story.brief.understanding_pct}%</strong>
@@ -314,7 +340,8 @@ export function StudioView({
             </div>
 
             <h3 style={{ marginTop: 18 }}>Creative Director Chat</h3>
-            <div className="messages">
+            {story.brief.understanding_pct < 100 && <p className="hint">Still needed · {['video_type','duration','theme','audience','goal','key_angles','cta'].filter(k=>!story.brief.slots[k]).map(k=>k==='cta'?'call to action':k.replace('_',' ')).join(', ')}</p>}
+            <div className="messages" ref={chatLog} aria-live="polite">
               {story.messages.map((m, i) => (
                 <div key={i} className={`message ${m.role}`}>
                   <strong>{m.role === 'user' ? 'You' : 'Voxora AI'}</strong>
@@ -322,15 +349,16 @@ export function StudioView({
                 </div>
               ))}
             </div>
-            <textarea value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Describe shots, mood, or answer AI's question..." />
+            <textarea disabled={busy} maxLength={4000} value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Describe shots, mood, or answer AI's question..." />
             <div className="controls">
               <button className="secondary" disabled={busy || !chatMsg.trim()} onClick={sendChat}>
-                Send
+                {busy ? "Working…" : "Send"}
               </button>
-              <button className="primary" disabled={busy || (!story.messages.length && story.brief.understanding_pct < 100)} onClick={generateStoryboard}>
+              <button className="primary" disabled={busy || story.brief.understanding_pct < 100} onClick={generateStoryboard}>
                 Generate Storyboard
               </button>
             </div>
+            </fieldset>
           </section>
 
           <section className="card">
@@ -339,6 +367,7 @@ export function StudioView({
               <p>Complete the creative conversation to unlock your custom storyboard, 2D animated preview, and live bill.</p>
             ) : (
               <>
+                {story.storyboard_stale && !locked && <p role="status">Your brief or chat has changed. Generate a new storyboard to include your latest direction before confirming the price.</p>}
                 <p>{story.storyboard.summary}</p>
                 {((story.storyboard as { hook_strategy?: string; color_lighting?: string; music_style?: string }).hook_strategy ||
                   (story.storyboard as { color_lighting?: string }).color_lighting ||
@@ -356,7 +385,7 @@ export function StudioView({
                   </div>
                 )}
                 {story.storyboard.scenes.map((s, i) => {
-                  const ext = s as { lighting?: string; sfx?: string; audio_mood?: string };
+                  const ext = s as { lighting?: string; sfx?: string; audio_mood?: string; render?: {materials?: string; motion?: string; surface?: string}; audio?: AnimFrame["audio"] };
                   return (
                     <div className="scene" key={i}>
                       <div className="scene-head">
@@ -374,6 +403,21 @@ export function StudioView({
                       <small className="hint" style={{ display: 'block' }}>
                         Camera: {s.camera} · Angle: {s.product_angle}
                       </small>
+                      {ext.render && (
+                        <small className="hint" style={{ display: 'block' }}>
+                          {ext.render.materials && <div>Materials · {ext.render.materials}</div>}
+                          {ext.render.motion && <div>Motion · {ext.render.motion}</div>}
+                        </small>
+                      )}
+                      {ext.audio && (
+                        <div style={{ fontSize: 13, lineHeight: 1.6, marginBlock: 8 }}>
+                          {ext.audio.dialogue.map((line,k) => <div key={k}>
+                            <b>{line.speaker} · {line.voice} · {line.language} · {line.start}–{line.end}s</b> “{line.text}” {line.delivery}
+                          </div>)}
+                          <div>Music · {ext.audio.music} {ext.audio.music !== 'silence' && ` · ${ext.audio.music_db} dBFS · ${ext.audio.duck_db} dB during speech`}</div>
+                          {ext.audio.effects.map((fx,k) => <div key={k}>FX · {fx.start}–{fx.end}s · {fx.cue} · {fx.db} dBFS</div>)}
+                        </div>
+                      )}
                       {(ext.lighting || ext.sfx || ext.audio_mood) && (
                         <small className="hint" style={{ display: 'block' }}>
                           {ext.lighting ? `Lighting: ${ext.lighting}` : ''}
@@ -430,7 +474,7 @@ export function StudioView({
 
                 <h3>Finalize & Result</h3>
                 {order.state === 'none' && (
-                  <button className="primary" disabled={busy} onClick={() => orderAction('finalize')}>
+                  <button className="primary" disabled={busy || story.storyboard_stale} onClick={() => orderAction('finalize')}>
                     Finalize & Lock Quote
                   </button>
                 )}
@@ -438,11 +482,12 @@ export function StudioView({
                   <div className="controls">
                     <span>Locked Quote: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</span>
                     <button className="primary" disabled={busy} onClick={() => orderAction('submit')}>
-                      Confirm Cost & Generate Video
+                      Confirm price & submit for review
                     </button>
                   </div>
                 )}
-                {['queued', 'rendering'].includes(order.state) && <p>Generating video… You will be notified when ready.</p>}
+                {['queued', 'rendering','submitted','production','preparing','staged'].includes(order.state) && <p>{order.state==='submitted'?'Your request is with the studio for review.':'Your video is in production.'} We’ll notify you when your preview is ready.</p>}
+                {order.state === 'review' && <p role="status">Your video is ready to preview.</p>}
                 {order.state === 'failed' && (
                   <div>
                     <p style={{ color: '#c62828' }}>{order.issue}</p>
