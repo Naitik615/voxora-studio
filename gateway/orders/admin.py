@@ -130,14 +130,16 @@ def prepare(pid, d):
                          WHERE project_id=%s AND state='preparing'""",
                 (Jsonb(dict(d, plan=plan, planner=model)), pid),
             )
-    except Exception:
+    except Exception as exc:
         logging.exception("Production preparation failed for %s", pid)
+        detail = getattr(exc, "detail", None) or str(exc) or exc.__class__.__name__
+        issue = f"Preparation failed ({str(detail)[:220]}). Check Velona configuration, shot plan and product files, then retry."
         with db() as c:
             c.execute(
                 """UPDATE voxora_v2.production_orders SET state='submitted',
-                issue='Preparation failed. Check Velona configuration, shot plan and product files, then retry.',
+                issue=%s,
                 updated_at=now() WHERE project_id=%s AND state='preparing'""",
-                (pid,),
+                (issue, pid),
             )
 
 
