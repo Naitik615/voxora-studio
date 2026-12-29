@@ -100,6 +100,11 @@ class DeskIntegration(unittest.TestCase):
                 ),
             )
         )
+        llm.side_effect = (
+            lambda system, *a, **kw: ('{"approved":true,"issues":[]}', "review")
+            if system.startswith("Independently")
+            else llm.return_value
+        )
         api = self.enterContext(TestClient(app))
         with db() as c:
             for uid in (owner, admin):
@@ -157,25 +162,84 @@ class DeskIntegration(unittest.TestCase):
             api.put(path + "brief", json=brief).json()["slots"]["cta"], "Visit us"
         )
         self.assertTrue(api.get(path + "story").json()["storyboard_stale"])
-        self.assertEqual(api.post(path + "finalize").status_code, 409)
-        self.assertEqual(api.put(path + "storyboard", json=board).status_code, 200)
-        self.assertEqual(api.post(path + "finalize").json()["state"], "quoted")
-        self.assertEqual(api.post(path + "submit").json()["state"], "submitted")
+        selection = dict(quality="cinema", storyboard_hash="stale")
+        self.assertEqual(api.post(path + "finalize", json=selection).status_code, 409)
+        saved = api.put(path + "storyboard", json=board).json()
+        selection["storyboard_hash"] = saved["storyboard_hash"]
+        prices = api.get(path + "story").json()["quality_quotes"]
+        self.assertLess(
+            prices["standard"]["amount_paise"], prices["high"]["amount_paise"]
+        )
+        self.assertLess(
+            prices["high"]["amount_paise"], prices["cinema"]["amount_paise"]
+        )
+        first = api.post(path + "finalize", json=dict(selection, quality="high")).json()
+        quote = api.post(path + "finalize", json=selection).json()
+        self.assertEqual(quote["amount_paise"], prices["cinema"]["amount_paise"])
+        self.assertEqual(
+            api.post(
+                path + "submit",
+                json=dict(quote_id=first["details"]["quote_id"], confirmed=True),
+            ).status_code,
+            409,
+        )
+        consent = dict(quote_id=quote["details"]["quote_id"], confirmed=False)
+        self.assertEqual(api.post(path + "submit", json=consent).status_code, 422)
+        self.assertEqual(
+            api.post(path + "submit", json=dict(consent, confirmed=True)).json()[
+                "state"
+            ],
+            "submitted",
+        )
+        self.assertTrue(api.get(path + "order").json()["details"]["confirmed_at"])
         self.assertEqual(api.put(path + "storyboard", json=board).status_code, 409)
         self.assertEqual(api.post(desk + "approve").status_code, 403)
         llm.assert_not_called()
         acting = admin
         self.assertEqual(api.get("/api/production").status_code, 200)
         self.assertEqual(api.get(desk + "files/original-0").content, raw)
-        self.assertEqual(api.post(desk + "approve").status_code, 200)
+        self.assertEqual(api.post(desk + "approve").status_code, 422)
+        t4 = {"gpu": "T4", "vram": 16}
+        high = {"gpu": "RTX 5090", "vram": 32, "ram": 64}
+        self.assertEqual(
+            api.post("/api/production/hardware", json=high).json()["fps"], 24
+        )
+        self.assertEqual(api.post(desk + "approve", json=t4).status_code, 422)
+        self.assertEqual(
+            api.post(desk + "hardware", json=high).json()["quality"], "cinema"
+        )
+        self.assertEqual(api.post(desk + "approve", json=high).status_code, 200)
+        self.assertEqual(api.get(desk[:-1]).json()["hardware"]["gpu"], "RTX 5090")
         self.assertEqual(api.get(desk[:-1]).json()["state"], "production")
         for name in ["colab", "jupyter"]:
             nb = api.get(desk + "files/" + name + ".ipynb").json()
+            self.assertIn(
+                "Wan2.2-I2V-A14B-Diffusers", "".join(nb["cells"][1]["source"])
+            )
             for cell in nb["cells"]:
                 if cell["cell_type"] == "code":
                     src = "".join(cell["source"])
                     compile(src, "test", "exec")
                     self.assertNotIn("UNTRUSTED_CODE", src)
+        version = api.get(desk[:-1]).json()["edition"]
+        self.assertEqual(
+            api.post(desk + "approve?rebuild=true", json=high).status_code, 200
+        )
+        self.assertNotEqual(api.get(desk[:-1]).json()["edition"], version)
+        self.assertEqual(api.get(desk + "files/colab.ipynb").status_code, 200)
+        current = api.get(desk[:-1]).json()
+        self.assertEqual(current["review"]["reviewer"], "review")
+        old = api.get(desk + "files/colab.ipynb").content
+        with patch.object(
+            production,
+            "review_pair",
+            return_value=({"approved": False, "issues": ["bad runtime"]}, "review"),
+        ):
+            self.assertEqual(
+                api.post(desk + "approve?rebuild=true", json=high).status_code, 200
+            )
+        self.assertEqual(api.get(desk + "files/colab.ipynb").content, old)
+        self.assertEqual(api.get(desk[:-1]).json()["hardware"]["gpu"], "RTX 5090")
         path_mp4 = Path(tmp) / "ad.mp4"
         subprocess.run(
             [

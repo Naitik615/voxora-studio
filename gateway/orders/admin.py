@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
 from engines.video_gen import production
+from engines.video_gen.hardware import Hardware
 from engines.video_gen.engine import _burn_watermark
 from gateway.auth.router import current_user
 from gateway.core import storage
@@ -47,7 +48,7 @@ def request_row(c, pid):
 def queue(uid: UUID = Depends(operator)):
     with db() as c:
         rows = c.execute("""SELECT o.project_id,p.name,u.email,o.state,o.updated_at,o.amount_paise,
-            o.details->'product'->>'name',o.details->>'seconds',o.issue
+            o.details->'product'->>'name',o.details->>'seconds',o.issue,o.details->>'quality'
             FROM voxora_v2.production_orders o JOIN voxora_v2.projects p ON p.id=o.project_id
             JOIN voxora_v2.users u ON u.id=p.user_id
             WHERE o.generator='operator' AND o.state<>'quoted' ORDER BY o.updated_at DESC""").fetchall()
@@ -61,7 +62,7 @@ def queue(uid: UUID = Depends(operator)):
             amount=r[5],
             product=r[6],
             seconds=r[7],
-            issue=r[8],
+            issue=r[8],quality=r[9],
         )
         for r in rows
     ]
@@ -107,6 +108,8 @@ def asset(pid: UUID, name: str, uid: UUID = Depends(operator)):
     if name not in files:
         raise HTTPException(404, "File not found.")
     mime, filename = files[name]
+    if name.endswith(".ipynb") and d.get("edition"):
+        name = d["edition"] + "/" + name
     return FileResponse(
         storage.get_path(d["folder"] + "/" + name),
         media_type=mime,
@@ -117,18 +120,19 @@ def asset(pid: UUID, name: str, uid: UUID = Depends(operator)):
 
 def prepare(pid, d):
     try:
-        plan, model = production.direction(d)
-        data = production.payload(d, plan)
+        data, model, files, review = production.reviewed_notebooks(d)
+        plan = data["plan"]
+        edition = data["run"]
         for target in ("colab", "jupyter"):
             storage.put_bytes(
-                d["folder"] + "/" + target + ".ipynb",
-                production.notebook(data, target == "colab"),
+                d["folder"] + "/" + edition + "/" + target + ".ipynb",
+                files[target],
             )
         with db() as c:
             c.execute(
                 """UPDATE voxora_v2.production_orders SET state='production',details=%s,updated_at=now()
                          WHERE project_id=%s AND state='preparing'""",
-                (Jsonb(dict(d, plan=plan, planner=model)), pid),
+                (Jsonb(dict(d, plan=plan, planner=model, edition=edition, review=review)), pid),
             )
     except Exception as exc:
         logging.exception("Production preparation failed for %s", pid)
@@ -136,26 +140,47 @@ def prepare(pid, d):
         issue = f"Preparation failed ({str(detail)[:220]}). Check Velona configuration, shot plan and product files, then retry."
         with db() as c:
             c.execute(
-                """UPDATE voxora_v2.production_orders SET state='submitted',
+                """UPDATE voxora_v2.production_orders SET state=%s,
                 issue=%s,
                 updated_at=now() WHERE project_id=%s AND state='preparing'""",
-                (issue, pid),
+                ("production" if d.get("plan") else "submitted", issue, pid),
             )
 
 
+@router.post("/hardware")
+def recommend(hardware: Hardware, uid: UUID = Depends(operator)):
+    return hardware.profile()
+
+
+def order_profile(hardware,details):
+    try:
+        return hardware.profile(details.get("quality"))
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
+
+
+@router.post("/{pid}/hardware")
+def order_hardware(pid: UUID,hardware: Hardware,uid: UUID=Depends(operator)):
+    with db() as c:
+        _,details,*_=request_row(c,pid)
+    return order_profile(hardware,details)
+
+
 @router.post("/{pid}/approve")
-def approve(pid: UUID, tasks: BackgroundTasks, uid: UUID = Depends(operator)):
+def approve(pid: UUID, tasks: BackgroundTasks, hardware: Hardware, uid: UUID = Depends(operator), rebuild: bool = False):
     with db() as c:
         state, d, *_ = request_row(c, pid)
-        if state != "submitted":
+        if state != ("production" if rebuild else "submitted"):
             raise HTTPException(409, "Already approved.")
+        profile=order_profile(hardware,d)
         d["approved_by"] = str(uid)
         c.execute(
             """UPDATE voxora_v2.production_orders SET state='preparing',issue=NULL,
                      details=%s,updated_at=now() WHERE project_id=%s""",
             (Jsonb(d), pid),
         )
-    tasks.add_task(prepare, pid, d)
+    # Publish hardware only with a successfully reviewed edition.
+    tasks.add_task(prepare, pid, dict(d, hardware=profile))
     return {"state": "preparing"}
 
 

@@ -794,3 +794,13 @@ textarea {
     font-size: 34px;
   }
 }
+
+.quality-options{margin:0;padding:0;min-width:0;border:none}
+.quality-options legend{font-weight:600;margin-bottom:8px}
+.quality-options label,.generation-consent{display:flex;align-items:center;gap:12px;margin:8px 0;padding:13px;cursor:pointer;font-size:14px}
+.quality-options label{border:1px solid var(--border);border-radius:12px}
+.quality-options label.chosen{border-color:var(--gold);background:var(--gold-soft)}
+.quality-options label span{flex:1}
+.quality-options small{display:block;color:var(--muted);margin-top:3px}
+.quality-options input,.generation-consent input{flex:none;width:18px;height:18px;accent-color:var(--navy);margin:0}
+.generation-consent{padding:10px 0;align-items:flex-start;line-height:1.5}

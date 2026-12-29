@@ -55,7 +55,9 @@ def compute_quote(board: dict | None, duration_fallback: int = 15, quality: str 
         per_sec = int_setting("VOXORA_PER_SECOND_INR", 25)
     scene_count = max(1, len(scenes))
     complexity_inr = max(0, scene_count - 3) * 15
-    hq_multiplier = 1.4 if quality == "high" else 1.0
+    high = max(101, int_setting("VOXORA_HIGH_PERCENT",140))
+    cinema = max(high+1, int_setting("VOXORA_CINEMA_PERCENT",250))
+    hq_multiplier = {"standard":100, "high":high, "cinema":cinema}[quality]/100
     total_inr = round((base + per_sec * secs + complexity_inr) * hq_multiplier)
     return {
         "amount_paise": int(total_inr * 100),
@@ -149,6 +151,7 @@ def get_story(pid: UUID, uid: UUID = Depends(current_user)):
         "storyboard_stale": bool(row and row[2]),
         "storyboard_hash": board_hash,
         "quote": compute_quote(board, brief["duration_seconds"]),
+        "quality_quotes": {q:compute_quote(board,brief["duration_seconds"],q) for q in ("standard","high","cinema")},
     }
 
 

@@ -11,7 +11,9 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
+from typing import Literal
+from datetime import datetime, timezone
 
 from gateway.auth.router import current_user
 from gateway.core import storage
@@ -71,7 +73,7 @@ def _order_dict(row) -> dict:
         "currency": row[2],
         "generator": row[3],
         "issue": row[4] if row[0] == "failed" else None,
-        "details": {"seconds": (row[5] or {}).get("seconds")},
+        "details": {k:(row[5] or {}).get(k) for k in ("seconds","quality","quote_id","confirmed_at")},
         "payment_ref": row[6],
         "storyboard_hash": row[8],
         "test_mode": test_mode(),
@@ -85,8 +87,18 @@ def get_order(pid: UUID, uid: UUID = Depends(current_user)):
         return _order_dict(_order_row(c, pid))
 
 
+class QualitySelection(BaseModel):
+    quality: Literal["standard","high","cinema"]
+    storyboard_hash: str
+
+
+class GenerationConsent(BaseModel):
+    quote_id: UUID
+    confirmed: StrictBool
+
+
 @router.post("/projects/{pid}/finalize")
-def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
+def finalize_quote(pid: UUID, body: QualitySelection, uid: UUID = Depends(current_user)):
     with db() as c:
         proj = require_project(c, pid, uid)
         c.execute("SELECT id FROM voxora_v2.projects WHERE id=%s FOR UPDATE", (pid,))
@@ -105,7 +117,9 @@ def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
         board_hash, board, stale = board_row
         if stale:
             raise HTTPException(409, "The direction has changed. Regenerate the storyboard before locking the quote.")
-        quote = compute_quote(board)
+        if board_hash != body.storyboard_hash:
+            raise HTTPException(409,"Storyboard changed. Reload before pricing.")
+        quote = compute_quote(board,quality=body.quality)
         generator = "operator"
         c.execute(
             """INSERT INTO voxora_v2.production_orders
@@ -121,14 +135,14 @@ def finalize_quote(pid: UUID, uid: UUID = Depends(current_user)):
                 quote["amount_paise"],
                 quote["currency"],
                 generator,
-                Jsonb({"product_id": str(proj[2]), "seconds": quote["seconds"], "storyboard": board, "test": test_mode()}),
+                Jsonb({"quality":body.quality,"quote_id":str(uuid4()),"product_id": str(proj[2]), "seconds": quote["seconds"], "storyboard": board, "test": test_mode()}),
             ),
         )
         return _order_dict(_order_row(c, pid))
 
 
 @router.post("/projects/{pid}/submit")
-def submit_order(pid: UUID, uid: UUID = Depends(current_user)):
+def submit_order(pid: UUID, body: GenerationConsent, uid: UUID = Depends(current_user)):
     if not operator_ids():
         raise HTTPException(503, "Studio submissions are unavailable until an operator is assigned.")
     with db() as c:
@@ -138,6 +152,11 @@ def submit_order(pid: UUID, uid: UUID = Depends(current_user)):
         if not row or row[0] != "quoted":
             raise HTTPException(409, "Finalize and review your quote first.")
         details = row[5]
+        if not body.confirmed:
+            raise HTTPException(422,"Confirm video generation before submitting.")
+        if details.get("quote_id") != str(body.quote_id) or details.get("test")!=test_mode():
+            raise HTTPException(409,"Your quote changed. Reload and confirm the current price.")
+        details.update(confirmed_at=datetime.now(timezone.utc).isoformat(),confirmed_by=str(uid))
         product = proj[2]
         current = c.execute("SELECT storyboard_hash FROM voxora_v2.storyboards WHERE project_id=%s", (pid,)).fetchone()
         if not current or current[0] != row[8] or details.get("product_id",str(product)) != str(product):

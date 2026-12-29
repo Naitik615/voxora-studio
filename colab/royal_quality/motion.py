@@ -18,29 +18,63 @@ def setup():
         return
     from transformers import AutoTokenizer,UMT5EncoderModel,BitsAndBytesConfig
     from diffusers import WanImageToVideoPipeline
-    repo="engineerA314/Wan2.1-Fun-V1.1-1.3B-InP-Diffusers"
+    repo=globals().get("VIDEO_REPO","engineerA314/Wan2.1-Fun-V1.1-1.3B-InP-Diffusers")
+    cinema=repo=="Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+    high=cinema or repo=="Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     tokenizer=AutoTokenizer.from_pretrained(repo,subfolder="tokenizer")
-    encoder=UMT5EncoderModel.from_pretrained(repo,subfolder="text_encoder",torch_dtype=pt.float16,
-        quantization_config=BitsAndBytesConfig(load_in_8bit=True),device_map={"":0},use_safetensors=True).eval()
+    options={} if high else {"quantization_config":BitsAndBytesConfig(load_in_8bit=True)}
+    encoder=UMT5EncoderModel.from_pretrained(repo,subfolder="text_encoder",
+        torch_dtype=pt.bfloat16 if high else pt.float16,
+        device_map={"":0},use_safetensors=True,**options).eval()
     embeddings={}
-    for line in [negative]+[shot[3]+style for shot in shots]:
-        tokens=tokenizer(line,return_tensors='pt',truncation=True,max_length=128).to('cuda')
+    for line in dict.fromkeys([negative]+[shot[3]+style for shot in shots]):
+        tokens=tokenizer(line,return_tensors='pt').to('cuda')
+        if tokens.input_ids.shape[1]>128:
+            raise ValueError("Shorten this motion prompt to 128 tokens including style: "+line)
         with pt.no_grad():
             enc=encoder(**tokens).last_hidden_state.float()
-            if not pt.isfinite(enc).all():raise ValueError("Non-finite prompt embeddings. Restart with SVD.")
+            if not pt.isfinite(enc).all():raise ValueError("Non-finite prompt embeddings. Check the selected model and runtime.")
             embeddings[line]=pt.nn.functional.pad(enc,(0,0,0,128-enc.shape[1])).cpu()
     del encoder,tokenizer,tokens,enc
     clear()
-    pipe=WanImageToVideoPipeline.from_pretrained(repo,text_encoder=None,tokenizer=None,
-         torch_dtype=pt.float32,use_safetensors=True,low_cpu_mem_usage=True)
-    pipe.vae.to(dtype=pt.float32)
-    pipe.vae.enable_tiling()
-    pipe.to("cuda")
+    if cinema:
+        from diffusers import WanTransformer3DModel
+        def load_expert(folder):
+            expert=WanTransformer3DModel.from_pretrained(repo,subfolder=folder,
+                torch_dtype=pt.bfloat16,low_cpu_mem_usage=True,use_safetensors=True)
+            expert.enable_layerwise_casting(storage_dtype=pt.float8_e4m3fn,compute_dtype=pt.bfloat16)
+            return expert
+        # Load and compress one expert at a time. Keep the repo's scheduler and switching boundary.
+        candidate=WanImageToVideoPipeline.from_pretrained(repo,tokenizer=None,text_encoder=None,
+            transformer=load_expert("transformer"),transformer_2=load_expert("transformer_2"),
+            torch_dtype=pt.bfloat16,low_cpu_mem_usage=True,use_safetensors=True)
+        if candidate.transformer_2 is None or candidate.config.boundary_ratio is None:
+            raise RuntimeError("Missing Wan A14B expert or switch point")
+        candidate.vae.to(dtype=pt.float32)
+    elif high:
+        from diffusers import AutoencoderKLWan, WanTransformer3DModel, UniPCMultistepScheduler
+        # The 5B checkpoint defaults to text-to-video. Explicitly enable first-frame conditioning.
+        transformer=WanTransformer3DModel.from_pretrained(repo,subfolder="transformer",torch_dtype=pt.bfloat16,
+            low_cpu_mem_usage=True,use_safetensors=True)
+        vae=AutoencoderKLWan.from_pretrained(repo,subfolder="vae",torch_dtype=pt.float32,use_safetensors=True)
+        scheduler=UniPCMultistepScheduler.from_pretrained(repo,subfolder="scheduler")
+        candidate=WanImageToVideoPipeline(tokenizer=None,text_encoder=None,transformer=transformer,
+            scheduler=scheduler,vae=vae,expand_timesteps=True)
+    else:
+        candidate=WanImageToVideoPipeline.from_pretrained(repo,text_encoder=None,tokenizer=None,
+            torch_dtype=pt.float32,use_safetensors=True,low_cpu_mem_usage=True)
+        candidate.vae.to(dtype=pt.float32)
+    candidate.vae.enable_tiling()
+    if high and OFFLOAD:
+        candidate.enable_model_cpu_offload()
+    else:
+        candidate.to("cuda")
+    pipe=candidate
     print("Wan ready. Prompt encoder released.")
 if MODE!='Preview':
     import torch
     globals().pop("pipe",None)
-    setup()
+    if "SIZES" not in globals():setup()
 
 recovered = {}
 
@@ -91,10 +125,12 @@ def infer(shot,seed,w,h,chunk):
     rng=torch.Generator(device='cuda').manual_seed(seed)
     with torch.no_grad():
         if MODE=="Wan":
-            n=4*round(duration*3)+1
+            n=4*round(duration*globals().get("NATIVE_FPS",12)/4)+1
             args=dict(image=load(ref),width=w,height=h,num_frames=n,generator=rng,
                 prompt_embeds=embeddings[action+style].cuda(),negative_prompt_embeds=embeddings[negative].cuda(),
-                output_type="pil",num_inference_steps=40,guidance_scale=5.0,callback_on_step_end=check_step)
+                output_type="pil",num_inference_steps=globals().get("STEPS",40),guidance_scale=5.0,callback_on_step_end=check_step)
+            if globals().get("VIDEO_REPO")=="Wan-AI/Wan2.2-I2V-A14B-Diffusers":
+                args.update(guidance_scale=3.5,guidance_scale_2=3.5)
             if end:args["last_image"]=load(end)
             frames=pipe(**args).frames[0]
         else:
@@ -125,12 +161,23 @@ def encode(frames,count,path):
 
 def take(shot,seed,*,resume_only=None):
     key,ref,duration,*_=shot
-    tag=hashlib.sha256(str((MODE,shot,seed,style,negative,1)).encode()).hexdigest()[:10]
+    sizes=globals().get("SIZES",[(448,800,3),(368,656,2),(288,512,1)]) if MODE=='Wan' else [(576,1024,3),(432,768,2),(288,512,1)]
+    config=(MODE,shot,seed,style,negative,globals().get("STEPS",40),sizes,globals().get("VIDEO_REPO"),globals().get("NATIVE_FPS",12),3)
+    tag=hashlib.sha256(str(config).encode()+Path(ref+".jpg").read_bytes()).hexdigest()[:20]
     path=cache/f'{key}-{tag}.mp4'
     report=path.with_suffix('.json')
-    if path.exists() and report.exists():return json.loads(report.read_text())
+    last=path.with_suffix('.jpg')
+    if path.exists() and report.exists() and last.exists():
+        try:
+            row=json.loads(report.read_text())
+            if (row["digest"]==hashlib.sha256(path.read_bytes()).hexdigest()
+                and row["last_digest"]==hashlib.sha256(last.read_bytes()).hexdigest()):
+                return dict(row,path=str(path),cached=True)
+        except (KeyError,ValueError,TypeError):
+            pass
+    if resume_only is None and globals().get("pipe") is None:
+        setup()
     start=time.monotonic()
-    sizes=[(448,800,3),(368,656,2),(288,512,1)] if MODE=='Wan' else [(576,1024,3),(432,768,2),(288,512,1)]
     if resume_only is not None:
         w,h,frames=resume_only
         sizes=[]
@@ -142,7 +189,7 @@ def take(shot,seed,*,resume_only=None):
             break
         except InvalidTake as exc:
             if (w,h,chunk)!=sizes[0]:
-                raise InvalidTake(f"{exc} Stop here. Try SVD in a fresh runtime.") from exc
+                raise InvalidTake(f"{exc} Stop here. Inspect the input and retry with the ordered model.") from exc
             print(exc,"Retrying once at the next smaller size.")
         except torch.cuda.OutOfMemoryError:
             if chunk==1:raise
@@ -151,5 +198,11 @@ def take(shot,seed,*,resume_only=None):
     rating=score(frames,ref)
     encode(frames,round(duration*30),path)
     row=dict(path=str(path),seed=seed,rank=rating,size=[w,h],elapsed=round(time.monotonic()-start,1))
-    report.write_text(json.dumps(row))
+    frames[-1].save(last,quality=98)
+    row.update(digest=hashlib.sha256(path.read_bytes()).hexdigest(),
+               last_digest=hashlib.sha256(last.read_bytes()).hexdigest(),
+               cached=False,model=globals().get("VIDEO_REPO",MODE),native_fps=globals().get("NATIVE_FPS",12),steps=globals().get("STEPS",40))
+    tmp_report=report.with_suffix(".tmp")
+    tmp_report.write_text(json.dumps(row))
+    tmp_report.replace(report)
     return row

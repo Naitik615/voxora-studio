@@ -16,3 +16,12 @@
 .production video{display:block;width:100%;background:#121723;max-height:60vh;border-radius:14px}
 .production [role=alert]{color:#af2727}
 @media(max-width:800px){.prod-grid{grid-template-columns:1fr}.production aside{max-height:35vh}}
+.gpu-choice{margin:20px 0;min-width:0;padding:18px;border:1px solid var(--border);border-radius:14px}
+.gpu-choice legend{font-weight:700;padding:0 7px}
+.gpu-inputs{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:12px}
+.gpu-inputs label{font-size:13px;font-weight:600;min-width:0}
+.gpu-inputs input,.gpu-inputs select{width:100%;margin-top:6px}
+.gpu-choice small{display:block;color:var(--muted);margin-top:8px}
+.gpu-result{border-radius:10px;background:var(--gold-soft);padding:12px;margin-top:14px;line-height:1.6}
+.gpu-choice button{margin-top:16px}
+@media(max-width:700px){.gpu-inputs{grid-template-columns:1fr}}

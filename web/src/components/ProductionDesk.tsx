@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react';
-import { api, apiUrl } from '../api';
+import { api, apiUrl, jsonReq } from '../api';
 import { ModelViewer } from './ModelViewer';
 import './production.css';
 
-type RequestRow = { id:string; name:string; email:string; product:string; state:string; updated:string; issue?:string; seconds:string; amount:number };
+const tierLabel = (quality?:string) => quality==='cinema'?'Cinema · Wan A14B':quality==='high'?'High · Wan 5B':quality==='standard'?'Standard · Wan 1.3B':'Legacy · Auto';
+type RequestRow = { quality?:string; id:string; name:string; email:string; product:string; state:string; updated:string; issue?:string; seconds:string; amount:number };
+type Hardware = {gpu:string; vram:number; ram:number|null};
+type Recommendation = Hardware & {model:string; sizes:number[][]; steps:number; fps:number; reason:string};
+const cards: Record<string,number>={'T4':16,'RTX 4090':24,'RTX 5090':32,L4:24,A100:80,H100:80,'Other CUDA':0};
 type Details = {
+  hardware?:Recommendation;
   draft?:string; state:string; photos:{filename:string;angle:string;original:boolean}[]; model:boolean;
   product:{name:string;description:string;profile:unknown};
   storyboard:{summary:string;scenes:{title:string;visual:string;seconds:number;camera?:string}[]};
-  planner?:string;plan?:{prompt:string;photo:number}[];
+  review?:{reviewer:string;passes:number;clips:number;seconds:number;repairs:string[]};
+  planner?:string;plan?:{prompt:string;photo:number;source?:string;keyframe?:string}[];
 };
 const labels:Record<string,string>={submitted:'Needs review',preparing:'Preparing notebooks',production:'In production',staged:'Private draft',review:'Preview sent',awaiting_payment:'Awaiting payment',paid:'Paid'};
 export function ProductionDesk(){
@@ -34,13 +40,61 @@ export function ProductionDesk(){
         <h3>Requests · {rows.length}</h3>
         <input aria-label="Filter requests" placeholder="Project, customer or status" value={filter} onChange={e=>setFilter(e.target.value)}/>
         {visible.map(r=><button className="prod-item" aria-current={r.id===row?.id} key={r.id} onClick={()=>select(r.id)}>
-          <small>{labels[r.state]} · {r.seconds}s</small><strong>{r.name}</strong>{r.email}
+          <small>{labels[r.state]} · {r.seconds}s</small><span>{tierLabel(r.quality)}</span><strong>{r.name}</strong>{r.email}
           <small>{new Date(r.updated).toLocaleString()}</small></button>)}
         {!visible.length&&<p>{loading?'Loading…':'No matching requests.'}</p>}
       </aside>
       {row?<OrderDetail key={row.id} row={row} refresh={refresh}/>:<div className="card"><h2>Production queue</h2><p>Submitted projects appear here automatically. Quotes stay with the customer until they confirm.</p></div>}
     </div>
   </div>;
+}
+
+function HardwareChoice({row,busy,rebuild,generate}:{row:RequestRow;busy:boolean;rebuild:boolean;generate:(h:Hardware)=>void}){
+  const [gpu,selectGpu]=useState('');
+  const [memory,setMemory]=useState('');
+  const [ram,setRam]=useState('');
+  const [plan,setPlan]=useState<Recommendation>();
+  const [error,setError]=useState('');
+  const vram=Number(memory);
+  const host=ram===''?null:Number(ram);
+  const ready=plan && plan.gpu===gpu && plan.vram===vram && plan.ram===host;
+  useEffect(()=>{
+    setError('');setPlan(undefined);
+    if(!gpu||!vram)return;
+    let active=true;
+    const timer=setTimeout(()=>{
+      api<Recommendation>('/production/'+row.id+'/hardware',jsonReq({gpu,vram,ram:host}))
+        .then(p=>{if(active)setPlan(p);})
+        .catch(e=>{if(active)setError(String(e));});
+    },250);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[gpu,vram,host,row.id,row.quality]);
+  return <fieldset className="gpu-choice" disabled={busy}>
+    <legend>Which GPU will run the notebooks?</legend>
+    <p>Customer selection · <b>{tierLabel(row.quality)}</b></p>
+    {row.quality==='cinema'&&<p>Choose at least 24 GB VRAM and enter at least 64 GB system RAM.</p>}
+    <div className="gpu-inputs">
+      <label>Graphics card<select value={gpu} onChange={e=>{
+        const name=e.target.value;
+        selectGpu(name);setMemory(String(cards[name]||''));setRam('');
+      }}>
+        <option value="">Select a GPU</option>
+        {Object.keys(cards).map(k=><option key={k} value={k}>{k==='T4'?'Colab T4':k}</option>)}
+      </select></label>
+      <label>GPU VRAM (GB)<input type="number" min={16} max={cards[gpu]||512} value={memory} onChange={e=>setMemory(e.target.value)}/></label>
+      <label>System RAM (GB)<input type="number" min={12} max={8192} placeholder={row.quality==="cinema"?"Required":"Optional"} value={ram} onChange={e=>setRam(e.target.value)}/></label>
+    </div>
+    <small>Enter memory for one GPU. Both files will target this configuration.</small>
+    {error&&<p role="alert">{error}</p>}
+    {ready&&<div className="gpu-result" aria-live="polite">
+      <strong>{plan.model}</strong> · {plan.sizes[0][0]} × {plan.sizes[0][1]} · {plan.fps} fps · {plan.steps} steps
+      <div>{plan.reason}</div>
+      {plan.fps===24&&<small>Requires BF16 and a compatible PyTorch build. Reserve at least 24 GB system RAM.</small>}
+    </div>}
+    <button className="primary" disabled={!ready||busy} onClick={()=>generate({gpu,vram,ram:host})}>
+      {busy?'Working…':rebuild?'Rebuild both notebooks':'Approve & prepare notebooks'}
+    </button>
+  </fieldset>;
 }
 
 function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
@@ -57,12 +111,12 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
     api<Details>(base).then(v=>{if(active)set(v);}).catch(e=>{if(active)fail(String(e));});
     return ()=>{active=false;};
   },[base,row.updated]);
-  async function action(name:string){
+  async function action(name:string,hardware?:Hardware){
     work(name);fail('');
     try{
       const body=new FormData();
       if(name==='upload'&&file)body.set('file',file);
-      const result=await api<{emailed?:boolean}>(base+'/'+name+(name==='send'?'?draft='+encodeURIComponent(d?.draft||''):''),{method:'POST',body:name==='upload'?body:undefined});
+      const result=await api<{emailed?:boolean}>(base+'/'+name+(name==='send'?'?draft='+encodeURIComponent(d?.draft||''):''),hardware?jsonReq(hardware):{method:'POST',body:name==='upload'?body:undefined});
       if(result.emailed===false)fail('Preview published in Studio. Email delivery failed.');
       choose(undefined);ask(false);
     }catch(e){fail(String(e));}
@@ -71,7 +125,7 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
   const staged=row.state==='staged';
   return <article className="card">
     <div className="prod-line"><strong>{labels[row.state]}</strong><span>{row.seconds}s · ₹{(row.amount/100).toLocaleString('en-IN')}</span></div>
-    <h2>{row.name}</h2><p>{row.email}</p>
+    <h2>{row.name}</h2><p>{row.email} · {tierLabel(row.quality)}</p>
     {row.issue&&<p role="alert">{row.issue}</p>}
     {error&&<p role="alert">{error}</p>}
     {d&&d.state===row.state&&<>
@@ -82,12 +136,16 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
       <details><summary>Product profile</summary><pre>{JSON.stringify(d.product.profile,null,2)}</pre></details>
       <h3>Approved storyboard</h3><p>{d.storyboard.summary}</p>
       {d.storyboard.scenes.map((s,i)=><section key={i} className="prod-scene"><strong>{i+1}. {s.title} · {s.seconds}s</strong><p>{s.visual}</p>{s.camera}
-        {d.plan&&<p><b>Photo {d.plan[i].photo+1}</b> · {d.plan[i].prompt}</p>}</section>)}
+        {d.plan&&<p><b>{d.plan[i].source || "Photo"} · Reference {d.plan[i].photo+1}</b> · {d.plan[i].prompt}<br/>{d.plan[i].keyframe}</p>}</section>)}
       <details><summary>Full storyboard, sound and lighting</summary><pre>{JSON.stringify(d.storyboard,null,2)}</pre></details>
-      {row.state==='submitted'&&<button className="primary" disabled={!!busy} onClick={()=>action('approve')}>Approve &amp; prepare notebooks</button>}
-      {row.state==='preparing'&&<p>Preparing shot directions with Velona. This page refreshes automatically.</p>}
-      {d.plan&&<><h3>Production files</h3><p>{d.planner} · Includes private product photos</p>
+
+      {row.state==='preparing'&&<p>Planning shots, building both notebooks and checking them with Velona. This page refreshes automatically.</p>}
+      {d.plan&&<><h3>Production files</h3>{d.hardware&&<strong>{d.hardware.gpu} · {d.hardware.vram} GB VRAM · {d.hardware.model}</strong>}<p>{d.planner} · Includes private product photos</p>
+        {d.review&&<details><summary>Static checks passed · {d.review.passes} review passes · {d.review.clips} clips</summary>
+          <p>{d.review.reviewer} checked both files. GPU execution and visual inspection are still required.</p>
+          {d.review.repairs.map((issue,i)=><p key={i}>Pass {i+1} · {issue}</p>)}</details>}
         <div className="controls">{['colab','jupyter'].map(t=><a className="secondary" key={t} href={link(t+'.ipynb')}>Download {t==='colab'?'Colab':'Jupyter'} notebook</a>)}</div></>}
+      {['submitted','production'].includes(row.state)&&<HardwareChoice row={row} key={row.state} busy={!!busy} rebuild={row.state==='production'} generate={hw=>action(row.state==='production'?'approve?rebuild=true':'approve',hw)}/>}
       {(row.state==='production'||staged)&&<>
         <h3>{staged?'Replace draft':'Upload finished commercial'}</h3>
         <input key={row.updated} type="file" accept="video/mp4" onChange={e=>{choose(e.target.files?.[0]);ask(false);}}/>

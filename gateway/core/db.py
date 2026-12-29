@@ -210,6 +210,6 @@ def init_schema() -> None:
             "WHERE state IN ('queued','rendering')"
         )
 
-        c.execute("""UPDATE voxora_v2.production_orders SET state='submitted',
+        c.execute("""UPDATE voxora_v2.production_orders SET state=CASE WHEN details ? 'plan' THEN 'production' ELSE 'submitted' END,
             issue='Preparation interrupted. Retry approval.', updated_at=now()
             WHERE state='preparing'""")

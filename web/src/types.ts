@@ -57,6 +57,7 @@ export type Storyboard = {
   scenes: Scene[];
 };
 
+export type Quality = 'standard' | 'high' | 'cinema';
 export type Quote = {
   amount_paise: number;
   amount_inr: number;
@@ -83,6 +84,7 @@ export type StoryState = {
   storyboard: Storyboard | null;
   storyboard_hash: string | null;
   quote: Quote;
+  quality_quotes?: Record<Quality,Quote>;
 };
 
 export type JobStatus = {
@@ -99,5 +101,5 @@ export type Order = {
   generator?: string;
   issue?: string | null;
   test_mode: boolean;
-  details?: { seconds?: number };
+  details?: { seconds?: number; quality?: Quality; quote_id?:string; confirmed_at?:string };
 };

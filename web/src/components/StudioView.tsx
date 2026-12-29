@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { api, apiUrl, jsonReq } from '../api';
-import type { Me, Order, Photo, Product, Project, StoryState } from '../types';
+import type { Me, Order, Quality, Photo, Product, Project, StoryState } from '../types';
 import { StoryboardAnimator, type AnimFrame } from './StoryboardAnimator';
+
+const tiers = {
+  standard: ['Standard','Wan 1.3B · Simple product shots'],
+  high: ['High','Wan 5B · Detailed scenes and movement'],
+  cinema: ['Cinema','Wan A14B · Complex scenes and character motion']
+} as const;
 
 export function StudioView({
   me,
@@ -33,6 +39,10 @@ export function StudioView({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
 
+  const [quality,selectQuality] = useState<Quality>('standard');
+  const [consent,setConsent] = useState('');
+  const quoted = order.state==='quoted' && !!order.details?.quote_id && order.details.quality===quality;
+  const confirmed = quoted && consent===order.details?.quote_id;
   const locked = !['none','quoted','failed'].includes(order.state);
 
   const chatLog = React.useRef<HTMLDivElement>(null);
@@ -43,6 +53,7 @@ export function StudioView({
   async function loadStudio() {
     const o = await api<Order>(`/projects/${project.id}/order`);
     setOrder(o);
+    selectQuality(o.details?.quality || "standard");setConsent("");
     if (verified) {
       const s = await api<StoryState>(`/projects/${project.id}/story`);
       if (s) {
@@ -208,7 +219,10 @@ export function StudioView({
         const status = await api<{accepting?: boolean}>('/production/access').catch(() => null);
         if (!status?.accepting) throw new Error('Studio submissions are temporarily unavailable. Your quote is saved.');
       }
-      await api(`/projects/${project.id}/${path}`, { method: 'POST' });
+      const options = path==='finalize' ? jsonReq({quality,storyboard_hash:story?.storyboard_hash})
+        : path==='submit' ? jsonReq({confirmed,quote_id:consent}) : {method:'POST'};
+      await api(`/projects/${project.id}/${path}`, options);
+      setConsent('');
       setOrder(await api<Order>(`/projects/${project.id}/order`));
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Order action failed');
@@ -465,35 +479,32 @@ export function StudioView({
                   <StoryboardAnimator productId={anim2d.product_id} photoIds={anim2d.photo_ids} hasModel={anim2d.has_model} frames={anim2d.frames} />
                 )}
 
-                <div className="bill-box">
-                  <strong>Live Estimated Bill</strong>
-                  <p style={{ margin: '6px 0 0' }}>
-                    ₹{story.quote.amount_inr} ({story.quote.seconds}s · {story.quote.scene_count} scenes · {story.quote.test_mode ? 'Test Mode' : 'Production'})
-                  </p>
-                </div>
-
-                <h3>Finalize & Result</h3>
-                {order.state === 'none' && (
-                  <button className="primary" disabled={busy || story.storyboard_stale} onClick={() => orderAction('finalize')}>
-                    Finalize & Lock Quote
-                  </button>
-                )}
-                {order.state === 'quoted' && (
-                  <div className="controls">
-                    <span>Locked Quote: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</span>
-                    <button className="primary" disabled={busy} onClick={() => orderAction('submit')}>
-                      Confirm price & submit for review
-                    </button>
-                  </div>
-                )}
+                <h3>Video generation</h3>
+                {locked ? <div className="bill-box">
+                  <strong>{order.details?.quality ? tiers[order.details.quality][0] : "Confirmed order"} · ₹{((order.amount_paise||0)/100).toFixed(2)}</strong>
+                </div> : story.quality_quotes ? <>
+                  <fieldset className="quality-options" disabled={busy}>
+                    <legend>Choose production quality</legend>
+                    {(Object.keys(tiers) as Quality[]).map(k=><label key={k} className={quality===k?'chosen':''}>
+                      <input type="radio" name="quality" checked={quality===k} onChange={()=>{selectQuality(k);setConsent('');}}/>
+                      <span><strong>{tiers[k][0]}</strong><small>{tiers[k][1]}</small></span>
+                      <strong>₹{story.quality_quotes![k].amount_inr.toLocaleString('en-IN')}</strong>
+                    </label>)}
+                  </fieldset>
+                  <p className="hint">{story.quote.seconds}s · {story.quote.scene_count} scenes · 1080 × 1920 export at 30 fps {story.quote.test_mode?'· Test mode':''}</p>
+                  {quoted ? <>
+                    <label className="generation-consent">
+                      <input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConsent(e.target.checked?order.details!.quote_id!:'')}/>
+                      <span>I approve this storyboard and confirm {tiers[quality][0]} video generation for ₹{((order.amount_paise||0)/100).toLocaleString('en-IN')}. Payment is due after I accept the preview.</span>
+                    </label>
+                    <button className="primary" disabled={busy||!confirmed||story.storyboard_stale} onClick={()=>orderAction('submit')}>Submit for studio review</button>
+                  </> : <button className="primary" disabled={busy||story.storyboard_stale} onClick={()=>orderAction('finalize')}>Lock {tiers[quality][0]} quote</button>}
+                </> : <p>Pricing is unavailable. Reload Studio before submitting.</p>}
                 {['queued', 'rendering','submitted','production','preparing','staged'].includes(order.state) && <p>{order.state==='submitted'?'Your request is with the studio for review.':'Your video is in production.'} We’ll notify you when your preview is ready.</p>}
                 {order.state === 'review' && <p role="status">Your video is ready to preview.</p>}
                 {order.state === 'failed' && (
                   <div>
                     <p style={{ color: '#c62828' }}>{order.issue}</p>
-                    <button className="secondary" onClick={() => orderAction('finalize')}>
-                      Retry Quote
-                    </button>
                   </div>
                 )}
                 {['review', 'awaiting_payment', 'paid'].includes(order.state) && (
