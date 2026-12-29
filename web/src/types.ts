@@ -69,6 +69,7 @@ export type Quote = {
 };
 
 export type StoryState = {
+  revision: string;
   has_profile: boolean;
   profile: ProductProfile;
   brief: {

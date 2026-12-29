@@ -25,7 +25,14 @@ class StudioTests(unittest.TestCase):
         raw = (
             chr(96) * 3
             + "json\n"
-            + json.dumps(dict(reply="OK", slots={"theme": None}, auto_generate=True))
+            + json.dumps(
+                dict(
+                    reply="OK",
+                    intent="explore",
+                    slots={"theme": None},
+                    auto_generate=True,
+                )
+            )
             + "\n"
             + chr(96) * 3
         )
@@ -49,7 +56,9 @@ class StudioTests(unittest.TestCase):
 
     def test_plan_and_duration(self):
         with patch.object(
-            engine, "_complete", return_value='{"scenes":[{"seconds":1}]}'
+            engine,
+            "_complete",
+            return_value='{"scenes":[{"seconds":1,"visual":"Hero shot"}]}',
         ):
             board = engine.build_storyboard(
                 {}, {"slots": {"duration": "3 minutes"}}, []
@@ -147,14 +156,50 @@ class DeskIntegration(unittest.TestCase):
         self.assertEqual(api.put(path + "brief", json=brief).status_code, 200)
         turn = dict(
             reply="Ready",
-            slots=dict(duration="30s", cta="Visit us", key_angles="Front"),
+            intent="decide",
+            slots=dict(
+                duration="30s", cta="Visit us", key_angles="Front", theme="Cool"
+            ),
+            evidence=dict(
+                duration="30 seconds", cta="Visit us", key_angles="Front", theme="Cool"
+            ),
         )
         with patch.object(engine, "_complete", return_value=json.dumps(turn)):
-            result = api.post(path + "chat", json={"message": "Make it 30 seconds"})
+            result = api.post(
+                path + "chat",
+                json={"message": "Make it 30 seconds. Front. Cool. Visit us."},
+            )
             self.assertEqual(result.json()["understanding_pct"], 100)
         story = api.get(path + "story").json()
         self.assertEqual(story["brief"]["duration_seconds"], 30)
         self.assertEqual(len(story["messages"]), 2)
+        self.assertEqual(story["brief"]["theme"], "Cool")
+        revision = story["revision"]
+        self.assertEqual(
+            api.put(
+                path + "brief", json={"goal": "Book", "revision": revision}
+            ).status_code,
+            200,
+        )
+        self.assertEqual(api.get(path + "story").json()["brief"]["theme"], "Cool")
+        self.assertEqual(
+            api.put(
+                path + "brief", json={"theme": "Lost", "revision": revision}
+            ).status_code,
+            409,
+        )
+
+        def concurrent_edit(*args, **kwargs):
+            self.assertEqual(
+                api.put(path + "brief", json={"theme": "Sunset"}).status_code, 200
+            )
+            return json.dumps(turn)
+
+        with patch.object(engine, "_complete", side_effect=concurrent_edit):
+            self.assertEqual(
+                api.post(path + "chat", json={"message": "Cool"}).status_code, 409
+            )
+        self.assertEqual(api.get(path + "story").json()["brief"]["theme"], "Sunset")
         board = {"scenes": [{"title": "Hero", "visual": "test", "seconds": 5}]}
         with patch.object(engine, "_complete", return_value=json.dumps(board)):
             self.assertEqual(api.post(path + "storyboard").status_code, 200)
@@ -183,6 +228,18 @@ class DeskIntegration(unittest.TestCase):
             ).status_code,
             409,
         )
+        with patch.object(
+            engine,
+            "_complete",
+            return_value=json.dumps(dict(intent="explore", reply="Try softer light.")),
+        ):
+            self.assertEqual(
+                api.post(
+                    path + "chat", json={"message": "What if we change the light?"}
+                ).status_code,
+                200,
+            )
+        self.assertFalse(api.get(path + "story").json()["storyboard_stale"])
         consent = dict(quote_id=quote["details"]["quote_id"], confirmed=False)
         self.assertEqual(api.post(path + "submit", json=consent).status_code, 422)
         self.assertEqual(
@@ -270,9 +327,15 @@ class DeskIntegration(unittest.TestCase):
         acting = admin
         send = desk + "send?draft=" + draft
         self.assertEqual(api.post(send).status_code, 422)
-        self.assertEqual(api.post(send,json={"product":True,"scenes":[]}).status_code,422)
-        self.assertEqual(api.post(send,json={"product":False,"scenes":[1]}).status_code,422)
-        self.assertEqual(api.post(send,json={"product":True,"scenes":[1]}).status_code,200)
+        self.assertEqual(
+            api.post(send, json={"product": True, "scenes": []}).status_code, 422
+        )
+        self.assertEqual(
+            api.post(send, json={"product": False, "scenes": [1]}).status_code, 422
+        )
+        self.assertEqual(
+            api.post(send, json={"product": True, "scenes": [1]}).status_code, 200
+        )
         self.assertEqual(api.post(desk + "send?draft=" + draft).status_code, 409)
         self.assertEqual(mail.call_count, 2)
         acting = owner

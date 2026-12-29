@@ -1,9 +1,11 @@
 """Storyboard Studio APIs: brief, 100% understanding chat, storyboard, pixel preview, and dynamic billing."""
+
 from __future__ import annotations
 
 import hashlib
 import json
 from uuid import UUID
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -25,10 +27,17 @@ class BriefIn(BaseModel):
     theme: str = Field(default="", max_length=250)
     audience: str = Field(default="", max_length=250)
     goal: str = Field(default="", max_length=2000)
+    key_angles: str = Field(default="", max_length=3000)
+    cta: str = Field(default="", max_length=500)
+    direction: str = Field(default="", max_length=4000)
+    speech: Literal["off", "auto"] = "auto"
+    music: Literal["off", "auto"] = "auto"
+    revision: str | None = None
 
 
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    revision: str | None = None
 
 
 class StoryboardIn(BaseModel):
@@ -69,14 +78,41 @@ def compute_quote(board: dict | None, duration_fallback: int = 15, quality: str 
     }
 
 
-def _story_context(pid: UUID, uid: UUID) -> tuple[dict, dict, list[dict], bool]:
+def _revision(c, pid):
+    row = c.execute(
+        """SELECT p.product_id,p.product_verified,b.updated_at,s.updated_at,
+                  (SELECT max(id) FROM voxora_v2.story_messages WHERE project_id=p.id)
+           FROM voxora_v2.projects p
+           LEFT JOIN voxora_v2.briefs b ON b.project_id=p.id
+           LEFT JOIN voxora_v2.storyboards s ON s.project_id=p.id WHERE p.id=%s""",
+        (pid,),
+    ).fetchone()
+    return hashlib.sha256(str(row).encode()).hexdigest()
+
+
+def _check_revision(c, pid, expected):
+    if expected and _revision(c, pid) != expected:
+        raise HTTPException(
+            409, "The project changed. Reload the studio before continuing."
+        )
+
+
+def _story_context(pid: UUID, uid: UUID, *, writing=False, expected=None):
+    from engines.storyboard_chat.engine import compute_understanding
+
     with db() as c:
+        require_project(c, pid, uid)
+        _check_revision(c, pid, expected)
+        revision = expected or _revision(c, pid)
         row = c.execute(
             """SELECT p.product_id, p.product_verified,
                       b.video_type, b.duration_seconds, b.theme, b.audience, b.goal,
-                      b.slots, b.understanding_pct, pp.details
+                      b.slots, b.understanding_pct, pp.details, pr.name, pr.description, s.content, s.storyboard_hash, COALESCE(b.updated_at>s.updated_at,false), o.state
                FROM voxora_v2.projects p
                LEFT JOIN voxora_v2.briefs b ON b.project_id=p.id
+               LEFT JOIN voxora_v2.products pr ON pr.id=p.product_id
+               LEFT JOIN voxora_v2.storyboards s ON s.project_id=p.id
+               LEFT JOIN voxora_v2.production_orders o ON o.project_id=p.id
                LEFT JOIN voxora_v2.product_profiles pp ON pp.product_id=p.product_id
                WHERE p.id=%s AND p.user_id=%s""",
             (pid, uid),
@@ -87,6 +123,8 @@ def _story_context(pid: UUID, uid: UUID) -> tuple[dict, dict, list[dict], bool]:
             raise HTTPException(409, "Import a product into this project first.")
         if not row[1]:
             raise HTTPException(409, "Verify the imported product on the canvas first.")
+        if writing and row[15] not in (None, "quoted", "failed"):
+            raise HTTPException(409, "This production is locked.")
         history = [
             {"role": r[0], "content": r[1]}
             for r in c.execute(
@@ -94,7 +132,8 @@ def _story_context(pid: UUID, uid: UUID) -> tuple[dict, dict, list[dict], bool]:
                 (pid,),
             ).fetchall()
         ]
-    profile = row[9] or {}
+        _check_revision(c, pid, revision)
+    profile = {**(row[9] or {}), "product_name": row[10], "description": row[11]}
     brief = {
         "video_type": row[2] or "",
         "duration_seconds": row[3] or 15,
@@ -104,7 +143,37 @@ def _story_context(pid: UUID, uid: UUID) -> tuple[dict, dict, list[dict], bool]:
         "slots": row[7] or {},
         "understanding_pct": row[8] or 0,
     }
-    return profile, brief, history, bool(row[9])
+    # Older chat responses stored corrections only in slots.
+    slots, _ = compute_understanding(brief, {})
+    slots, pct = compute_understanding({}, {**slots, **brief["slots"]})
+    brief.update(slots=slots, understanding_pct=pct)
+    for key in ("video_type", "theme", "audience", "goal"):
+        brief[key] = slots.get(key, "")
+    brief["duration_seconds"] = int(slots.get("duration", "15s")[:-1])
+    return profile, brief, history, bool(row[9]), row[12:15], revision
+
+
+def _write_brief(c, pid, slots, pct):
+    c.execute(
+        """INSERT INTO voxora_v2.briefs
+               (project_id, video_type, duration_seconds, theme, audience, goal, slots, understanding_pct)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (project_id) DO UPDATE
+               SET video_type=excluded.video_type, duration_seconds=excluded.duration_seconds,
+                   theme=excluded.theme, audience=excluded.audience, goal=excluded.goal,
+                   slots=excluded.slots, understanding_pct=excluded.understanding_pct,
+                   updated_at=now()""",
+        (
+            pid,
+            slots.get("video_type", ""),
+            int(slots.get("duration", "15s")[:-1]),
+            slots.get("theme", ""),
+            slots.get("audience", ""),
+            slots.get("goal", ""),
+            Jsonb(slots),
+            pct,
+        ),
+    )
 
 
 @router.put("/projects/{pid}/brief")
@@ -113,60 +182,63 @@ def save_brief(pid: UUID, body: BriefIn, uid: UUID = Depends(current_user)):
 
     with db() as c:
         require_project(c, pid, uid)
-        ensure_editable(c,pid)
-        prior = c.execute("SELECT slots FROM voxora_v2.briefs WHERE project_id=%s", (pid,)).fetchone()
-        slots, pct = compute_understanding(body.model_dump(), prior[0] if prior else {})
-        c.execute(
-            """INSERT INTO voxora_v2.briefs
-               (project_id, video_type, duration_seconds, theme, audience, goal, slots, understanding_pct)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-               ON CONFLICT (project_id) DO UPDATE
-               SET video_type=excluded.video_type, duration_seconds=excluded.duration_seconds,
-                   theme=excluded.theme, audience=excluded.audience, goal=excluded.goal,
-                   slots=excluded.slots, understanding_pct=excluded.understanding_pct,
-                   updated_at=now()""",
-            (pid, body.video_type, body.duration_seconds, body.theme, body.audience, body.goal, Jsonb(slots), pct),
+        ensure_editable(c, pid)
+        _check_revision(c, pid, body.revision)
+        prior = c.execute(
+            "SELECT slots FROM voxora_v2.briefs WHERE project_id=%s", (pid,)
+        ).fetchone()
+        existing = prior[0] if prior else {}
+        slots, pct = compute_understanding(
+            body.model_dump(exclude_unset=True), {"duration": "15s", **existing}
         )
-    return {"saved": True, "understanding_pct": pct, "slots": slots}
+        _write_brief(c, pid, slots, pct)
+        revision = _revision(c, pid)
+    return {
+        "revision": revision,
+        "saved": True,
+        "understanding_pct": pct,
+        "slots": slots,
+    }
 
 
 @router.get("/projects/{pid}/story")
 def get_story(pid: UUID, uid: UUID = Depends(current_user)):
-    profile, brief, history, has_profile = _story_context(pid, uid)
-    with db() as c:
-        row = c.execute(
-            """SELECT s.storyboard_hash, s.content, COALESCE(b.updated_at>s.updated_at,false)
-               FROM voxora_v2.storyboards s LEFT JOIN voxora_v2.briefs b ON b.project_id=s.project_id
-               WHERE s.project_id=%s""",
-            (pid,),
-        ).fetchone()
-    board = row[1] if row else None
-    board_hash = row[0] if row else None
+    profile, brief, history, has_profile, row, revision = _story_context(pid, uid)
+    board, board_hash, stale = row
     return {
+        "revision": revision,
         "has_profile": has_profile,
         "profile": profile,
         "brief": brief,
         "messages": history,
         "storyboard": board,
-        "storyboard_stale": bool(row and row[2]),
+        "storyboard_stale": bool(stale),
         "storyboard_hash": board_hash,
         "quote": compute_quote(board, brief["duration_seconds"]),
-        "quality_quotes": {q:compute_quote(board,brief["duration_seconds"],q) for q in ("standard","high","cinema")},
+        "quality_quotes": {
+            q: compute_quote(board, brief["duration_seconds"], q)
+            for q in ("standard", "high", "cinema")
+        },
     }
 
 
 @router.post("/projects/{pid}/chat")
 def studio_chat(pid: UUID, body: ChatIn, uid: UUID = Depends(current_user)):
-    from engines.storyboard_chat.engine import creative_turn, duration_seconds
+    from engines.storyboard_chat.engine import creative_turn
 
-    profile, brief, history, _ = _story_context(pid, uid)
+    profile, brief, history, _, board, revision = _story_context(
+        pid, uid, writing=True, expected=body.revision
+    )
     if not body.message.strip():
         raise HTTPException(422, "Enter a message.")
-    turn = creative_turn(profile, brief, history, body.message.strip())
-    seconds = duration_seconds(turn["slots"].get("duration", ""), brief["duration_seconds"])
+    turn = creative_turn(
+        profile, brief, history, body.message.strip(), previous_board=board[0]
+    )
+    changed = turn["slots"] != brief["slots"]
 
     with db() as c:
-        ensure_editable(c,pid)
+        ensure_editable(c, pid, invalidate_quote=changed)
+        _check_revision(c, pid, revision)
         c.execute(
             "INSERT INTO voxora_v2.story_messages (project_id, role, content) VALUES (%s, %s, %s)",
             (pid, "user", body.message.strip()),
@@ -175,27 +247,28 @@ def studio_chat(pid: UUID, body: ChatIn, uid: UUID = Depends(current_user)):
             "INSERT INTO voxora_v2.story_messages (project_id, role, content) VALUES (%s, %s, %s)",
             (pid, "assistant", turn["reply"]),
         )
-        c.execute(
-            """INSERT INTO voxora_v2.briefs (project_id, slots, understanding_pct, duration_seconds)
-               VALUES (%s, %s, %s, %s)
-               ON CONFLICT (project_id) DO UPDATE
-               SET slots=excluded.slots, understanding_pct=excluded.understanding_pct, duration_seconds=excluded.duration_seconds, updated_at=now()""",
-            (pid, Jsonb(turn["slots"]), turn["understanding_pct"], seconds),
-        )
+        if changed:
+            _write_brief(c, pid, turn["slots"], turn["understanding_pct"])
+        turn["revision"] = _revision(c, pid)
     return turn
 
 
 @router.post("/projects/{pid}/storyboard")
-def generate_storyboard(pid: UUID, uid: UUID = Depends(current_user)):
+def generate_storyboard(
+    pid: UUID, uid: UUID = Depends(current_user), revision: str | None = None
+):
     from engines.storyboard_chat.engine import build_storyboard
 
-    profile, brief, history, _ = _story_context(pid, uid)
+    profile, brief, history, _, previous, revision = _story_context(
+        pid, uid, writing=True, expected=revision
+    )
     if brief["understanding_pct"] < 100:
-        raise HTTPException(409, "Complete the creative conversation until understanding reaches 100%.")
-    board = build_storyboard(profile, brief, history)
+        raise HTTPException(409, "Complete the required creative brief fields first.")
+    board = build_storyboard(profile, brief, history, previous_board=previous[0])
     board_hash = compute_storyboard_hash(board)
     with db() as c:
-        ensure_editable(c,pid)
+        ensure_editable(c, pid)
+        _check_revision(c, pid, revision)
         c.execute(
             """INSERT INTO voxora_v2.storyboards (project_id, storyboard_hash, content)
                VALUES (%s, %s, %s)
@@ -214,6 +287,8 @@ def update_storyboard(pid: UUID, body: StoryboardIn, uid: UUID = Depends(current
     board["summary"] = body.summary
     try:
         for scene in board["scenes"]:
+            if not isinstance(scene.get("visual"),str) or not scene["visual"].strip():
+                raise HTTPException(422,"Every scene needs a visual description.")
             seconds = float(scene["seconds"])
             if not seconds.is_integer() or not 1 <= seconds <= 180:
                 raise ValueError

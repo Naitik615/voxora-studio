@@ -31,6 +31,12 @@ export function StudioView({
   const [theme, setTheme] = useState('');
   const [audience, setAudience] = useState('');
   const [goal, setGoal] = useState('');
+  const [angles,setAngles] = useState('');
+  const [cta,setCta] = useState('');
+  const [direction,setDirection] = useState('');
+  const [noSpeech,setNoSpeech] = useState(false);
+  const [noMusic,setNoMusic] = useState(false);
+  const [choices,setChoices] = useState<string[]>([]);
   const [chatMsg, setChatMsg] = useState('');
   const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] } | null>(null);
   const [animBusy, setAnimBusy] = useState(false);
@@ -57,12 +63,18 @@ export function StudioView({
     if (verified) {
       const s = await api<StoryState>(`/projects/${project.id}/story`);
       if (s) {
+        if (s.storyboard_stale) setAnim2d(null);
         setStory(s);
         setVideoType(s.brief.video_type);
         setDuration(s.brief.duration_seconds || 15);
         setTheme(s.brief.theme);
         setAudience(s.brief.audience);
         setGoal(s.brief.goal);
+        setAngles(s.brief.slots.key_angles || '');
+        setCta(s.brief.slots.cta || '');
+        setDirection(s.brief.slots.direction || '');
+        setNoSpeech(s.brief.slots.speech==='off');
+        setNoMusic(s.brief.slots.music==='off');
       }
     }
   }
@@ -96,6 +108,7 @@ export function StudioView({
       await api(`/projects/${project.id}/product`, jsonReq({ product_id: selectedProd }, 'PUT'));
       await api(`/projects/${project.id}/verify-product`, { method: 'POST' });
       setStory(null);
+      setChatMsg('');setChoices([]);
       setAnim2d(null);
       setVerified(true);
       if (verified) await loadStudio();
@@ -107,11 +120,27 @@ export function StudioView({
     }
   }
 
+  const fields = {video_type:videoType,duration_seconds:duration,theme,audience,goal};
+  const extra = {key_angles:angles,cta,direction};
+  const dirty = !!story && (Object.entries(fields).some(([k,v])=>story.brief[k as keyof typeof story.brief]!==v)
+    || noSpeech !== (story.brief.slots.speech==='off') || noMusic !== (story.brief.slots.music==='off')
+    || Object.entries(extra).some(([k,v])=>(story.brief.slots[k]||'')!==v));
+  const durationValid = Number.isInteger(duration) && duration>=5 && duration<=180;
+  function answered(value:string) {
+    return !['','none','unknown','tbd','n/a','not specified','null','undecided','unsure'].includes(value.trim().toLowerCase());
+  }
+  const missing = Object.entries({'video type':videoType,duration:durationValid?'ok':'',theme,audience,goal,'key shots':angles,'call to action':cta.trim().toLowerCase()==='none'?'No CTA':cta})
+    .filter(([,v])=>!answered(v)).map(([k])=>k);
+  const stale = dirty || story?.storyboard_stale;
+  const pending = !!chatMsg.trim();
+
   async function persistBrief() {
-    const brief = {video_type:videoType,duration_seconds:duration,theme,audience,goal};
-    if (!story || Object.entries(brief).some(([key,value])=>story.brief[key as keyof typeof story.brief]!==value)) {
-      await api(`/projects/${project.id}/brief`, jsonReq(brief, 'PUT'));
-    }
+    if (!story || !durationValid) throw new Error('Choose a duration from 5 to 180 whole seconds.');
+    if (!dirty) return story.revision;
+    const saved = await api<{revision:string}>(`/projects/${project.id}/brief`, jsonReq({...fields,...extra,speech:noSpeech?'off':'auto',music:noMusic?'off':'auto',revision:story.revision}, 'PUT'));
+    setAnim2d(null);
+    await loadStudio();
+    return saved.revision;
   }
 
   async function saveBrief() {
@@ -119,7 +148,6 @@ export function StudioView({
     setNotice('');
     try {
       await persistBrief();
-      await loadStudio();
       setNotice('Brief saved.');
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not save brief');
@@ -133,12 +161,13 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
-      await persistBrief();
-      const turn = await api<{ auto_generate?: boolean }>(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg }));
+      const revision = await persistBrief();
+      const turn = await api<{ auto_generate?: boolean; choices?:string[]; revision:string }>(`/projects/${project.id}/chat`, jsonReq({ message: chatMsg,revision }));
+      setChoices(turn.choices || []);
       setChatMsg('');
       await loadStudio();
       if (turn.auto_generate) {
-        await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
+        await api(`/projects/${project.id}/storyboard?revision=${turn.revision}`, { method: 'POST' });
         setAnim2d(null);
         await loadStudio();
       }
@@ -153,9 +182,10 @@ export function StudioView({
     setBusy(true);
     setNotice('');
     try {
-      await persistBrief();
-      await api(`/projects/${project.id}/storyboard`, { method: 'POST' });
+      const revision = await persistBrief();
+      await api(`/projects/${project.id}/storyboard?revision=${revision}`, { method: 'POST' });
       setAnim2d(null);
+      setChoices([]);
       await loadStudio();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not generate storyboard');
@@ -316,19 +346,19 @@ export function StudioView({
           <section className="card">
             <h2>Storyboard Studio</h2>
             {locked && <p>This storyboard is locked for production.</p>}
-            <fieldset style={{border:0,padding:0,margin:0,minWidth:0}} disabled={locked || busy}>
+            <fieldset style={{border:0,padding:0,margin:0,minWidth:0}} disabled={locked || busy || animBusy}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-              <span>AI Understanding</span>
-              <strong>{story.brief.understanding_pct}%</strong>
+              <span>Brief completeness</span>
+              <strong>{7-missing.length} of 7</strong>
             </div>
             <div className="progress-wrap">
-              <div className="progress-bar" style={{ width: `${story.brief.understanding_pct}%` }} />
+              <div className="progress-bar" style={{ width: `${(7-missing.length)*100/7}%` }} />
             </div>
 
             <div className="form-2col" style={{ marginBottom: 12 }}>
               <label>
                 Video Type
-                <input value={videoType} onChange={(e) => setVideoType(e.target.value)} placeholder="Instagram reel, studio shoot..." />
+                <input maxLength={120} value={videoType} onChange={(e) => setVideoType(e.target.value)} placeholder="Instagram reel, studio shoot..." />
               </label>
               <label>
                 Duration (seconds)
@@ -336,40 +366,61 @@ export function StudioView({
               </label>
               <label>
                 Theme
-                <input value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Luxury, energetic, minimal..." />
+                <input maxLength={250} value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Luxury, energetic, minimal..." />
               </label>
               <label>
                 Target Audience
-                <input value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Festive shoppers, brides..." />
+                <input maxLength={250} value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Festive shoppers, brides..." />
               </label>
             </div>
             <label>
               Goal
-              <textarea style={{ minHeight: 68 }} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should viewers feel or do?" />
+              <textarea style={{ minHeight: 68 }} maxLength={2000} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should viewers feel or do?" />
             </label>
+            <label>Essential shots in order
+              <textarea maxLength={3000} style={{minHeight:68}} value={angles} onChange={e=>setAngles(e.target.value)} placeholder="Open the box, show the clasp, finish on the product" />
+            </label>
+            <label>Call to action
+              <input maxLength={500} value={cta} onChange={e=>setCta(e.target.value)} placeholder="Visit our store, shop online, or No CTA" />
+            </label>
+            <label>Creative notes and exclusions (optional)
+              <textarea maxLength={4000} style={{minHeight:68}} value={direction} onChange={e=>setDirection(e.target.value)} placeholder="Language, voices, music, exact lines or anything to avoid" />
+            </label>
+            <div className="controls">
+              <label className="generation-consent"><input type="checkbox" checked={noSpeech} onChange={e=>setNoSpeech(e.target.checked)} /> No spoken lines</label>
+              <label className="generation-consent"><input type="checkbox" checked={noMusic} onChange={e=>setNoMusic(e.target.checked)} /> No background music</label>
+            </div>
+            {!durationValid && <p role="alert">Choose 5–180 whole seconds.</p>}
             <div className="controls" style={{ marginTop: 4 }}>
-              <button className="secondary" disabled={busy} onClick={saveBrief}>
+              <button className="secondary" disabled={busy||!dirty||!durationValid} onClick={saveBrief}>
                 Save Brief
               </button>
             </div>
 
             <h3 style={{ marginTop: 18 }}>Creative Director Chat</h3>
-            {story.brief.understanding_pct < 100 && <p className="hint">Still needed · {['video_type','duration','theme','audience','goal','key_angles','cta'].filter(k=>!story.brief.slots[k]).map(k=>k==='cta'?'call to action':k.replace('_',' ')).join(', ')}</p>}
+            <p className="hint" aria-live="polite">{missing.length ? 'Still needed · '+missing.join(', ') : 'Review the seven decisions above before generating.'}
+              {dirty && ' Unsaved edits will be saved when you send or generate.'}</p>
             <div className="messages" ref={chatLog} aria-live="polite">
+              {!story.messages.length && <div className="message assistant"><strong>Voxora AI</strong>
+                <p>Tell me what you want viewers to remember. You can describe the whole idea here or fill in the brief above.</p></div>}
               {story.messages.map((m, i) => (
                 <div key={i} className={`message ${m.role}`}>
                   <strong>{m.role === 'user' ? 'You' : 'Voxora AI'}</strong>
-                  <p>{m.content}</p>
+                  <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{m.content}</p>
                 </div>
               ))}
             </div>
-            <textarea disabled={busy} maxLength={4000} value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Describe shots, mood, or answer AI's question..." />
+            {pending && <p className="hint">Send or clear your draft message before generating.</p>}
+            {!!choices.length && <div className="controls" aria-label="Suggested replies">
+              {choices.map((v,i)=><button key={v} className="secondary" disabled={pending} onClick={()=>setChatMsg(v)}>Use option {i+1}</button>)}
+            </div>}
+            <textarea onKeyDown={e=>{if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&pending&&durationValid&&!busy){e.preventDefault();void sendChat();}}} aria-label="Message the creative director" disabled={busy} maxLength={4000} value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Describe shots, mood, or answer AI's question..." />
             <div className="controls">
-              <button className="secondary" disabled={busy || !chatMsg.trim()} onClick={sendChat}>
+              <button className="secondary" disabled={busy || !pending || !durationValid} onClick={sendChat}>
                 {busy ? "Working…" : "Send"}
               </button>
-              <button className="primary" disabled={busy || story.brief.understanding_pct < 100} onClick={generateStoryboard}>
-                Generate Storyboard
+              <button className="primary" disabled={busy || !!missing.length || pending} onClick={generateStoryboard}>
+                {story.storyboard ? "Regenerate Storyboard" : "Generate Storyboard"}
               </button>
             </div>
             </fieldset>
@@ -381,7 +432,7 @@ export function StudioView({
               <p>Complete the creative conversation to unlock your custom storyboard, 2D animated preview, and live bill.</p>
             ) : (
               <>
-                {story.storyboard_stale && !locked && <p role="status">Your brief or chat has changed. Generate a new storyboard to include your latest direction before confirming the price.</p>}
+                {stale && !locked && <p role="status">Your brief or chat has changed. Generate a new storyboard to include your latest direction before confirming the price.</p>}
                 <p>{story.storyboard.summary}</p>
                 {((story.storyboard as { hook_strategy?: string; color_lighting?: string; music_style?: string }).hook_strategy ||
                   (story.storyboard as { color_lighting?: string }).color_lighting ||
@@ -445,7 +496,7 @@ export function StudioView({
                 })}
 
                 <div className="controls">
-                  <button className="primary" disabled={busy || animBusy} onClick={applyPixelChanges}>
+                  <button className="primary" disabled={busy || animBusy || stale || pending} onClick={applyPixelChanges}>
                     {animBusy ? `Crafting 2D Animation… ${animProgress?.pct ?? 0}%` : 'Preview 2D Animated Storyboard'}
                   </button>
                 </div>
@@ -498,8 +549,8 @@ export function StudioView({
                       <input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConsent(e.target.checked?order.details!.quote_id!:'')}/>
                       <span>I approve this storyboard and confirm {tiers[quality][0]} video generation for ₹{((order.amount_paise||0)/100).toLocaleString('en-IN')}. Payment is due after I accept the preview.</span>
                     </label>
-                    <button className="primary" disabled={busy||!confirmed||story.storyboard_stale} onClick={()=>orderAction('submit')}>Submit for studio review</button>
-                  </> : <button className="primary" disabled={busy||story.storyboard_stale} onClick={()=>orderAction('finalize')}>Lock {tiers[quality][0]} quote</button>}
+                    <button className="primary" disabled={busy||!confirmed||stale||pending} onClick={()=>orderAction('submit')}>Submit for studio review</button>
+                  </> : <button className="primary" disabled={busy||stale||pending} onClick={()=>orderAction('finalize')}>Lock {tiers[quality][0]} quote</button>}
                 </> : <p>Pricing is unavailable. Reload Studio before submitting.</p>}
                 {['queued', 'rendering','submitted','production','preparing','staged'].includes(order.state) && <p>{order.state==='submitted'?'Your request is with the studio for review.':'Your video is in production.'} We’ll notify you when your preview is ready.</p>}
                 {order.state === 'review' && <p role="status">Your video is ready to preview.</p>}

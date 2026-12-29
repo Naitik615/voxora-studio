@@ -25,7 +25,7 @@ class TestAudio(unittest.TestCase):
         self.assertEqual(scenes[1]["audio"]["effects"][0]["start"],.4)
 
     def test_generate_and_save(self):
-        scene=dict(seconds=5,audio=dict(music="silence",dialogue=[
+        scene=dict(seconds=5,visual="Husband reacts",audio=dict(music="silence",dialogue=[
             dict(speaker="Husband",voice="male",text="Wow",start=1,end=2)]))
         with patch("engines.storyboard_chat.engine._complete",return_value=json.dumps(dict(scenes=[scene],music_style="Strings"))):
             board=build_storyboard({},dict(duration_seconds=5),[])

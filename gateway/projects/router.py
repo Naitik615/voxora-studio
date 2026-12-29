@@ -77,12 +77,12 @@ def create_project(body: ProjectIn, uid: UUID = Depends(current_user)):
     return {"id": str(pid), "status": status, "product_verified": verified}
 
 
-def ensure_editable(c, pid):
+def ensure_editable(c, pid, *, invalidate_quote=True):
     c.execute("SELECT id FROM voxora_v2.projects WHERE id=%s FOR UPDATE", (pid,))
     order = c.execute("SELECT state FROM voxora_v2.production_orders WHERE project_id=%s", (pid,)).fetchone()
     if order and order[0] in ("submitted","preparing","production","staged","review","awaiting_payment","paid","queued","rendering"):
         raise HTTPException(409, "This production is locked. Use a new project for another version.")
-    if order and order[0] == "quoted":
+    if invalidate_quote and order and order[0] == "quoted":
         c.execute("DELETE FROM voxora_v2.production_orders WHERE project_id=%s AND state='quoted'", (pid,))
 
 
