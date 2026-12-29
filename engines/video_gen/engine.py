@@ -8,6 +8,7 @@ from uuid import UUID
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,18 +32,36 @@ def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
     return ImageFont.load_default(size=size)
 
 
-def _burn_watermark(source: Path, target: Path) -> None:
-    """Burn a persistent watermark across the unpaid review preview; keep final.mp4 private."""
+def _burn_watermark(source: Path, target: Path, user_id: str = "", email: str = "") -> None:
+    """Burn parallel diagonal exam-style grey watermarks (UID, email, timestamp) across preview.mp4."""
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         badge = Path(tmp) / "watermark.png"
-        img = Image.new("RGBA", (720, 1280), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
-        d.rounded_rectangle((70, 585, 650, 695), radius=16, fill=(0, 0, 0, 165))
-        font = _load_font(30)
-        bbox = d.textbbox((0, 0), "VOXORA  •  UNPAID PREVIEW", font=font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        d.text(((720 - tw) // 2, 640 - th // 2 - 4), "VOXORA  •  UNPAID PREVIEW", fill=(255, 255, 255, 240), font=font)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        parts = ["VOXORA PREVIEW"]
+        if user_id:
+            parts.append(f"ID:{str(user_id)[:18]}")
+        if email:
+            parts.append(str(email).strip()[:42])
+        parts.append(stamp)
+        line = "   •   ".join(parts)
+
+        tile = Image.new("RGBA", (1700, 1700), (0, 0, 0, 0))
+        d = ImageDraw.Draw(tile)
+        font = _load_font(20)
+        bbox = d.textbbox((0, 0), line, font=font)
+        tw = max(240, bbox[2] - bbox[0])
+        step_x = tw + 80
+        step_y = 140
+        for row_idx, y in enumerate(range(40, 1660, step_y)):
+            x_offset = -((row_idx % 2) * (step_x // 2))
+            for x in range(x_offset, 1680, step_x):
+                d.text((x + 1, y + 1), line, fill=(18, 22, 28, 45), font=font)
+                d.text((x, y), line, fill=(185, 190, 198, 92), font=font)
+
+        rotated = tile.rotate(32, resample=Image.Resampling.BICUBIC, expand=False)
+        cx, cy = rotated.width // 2, rotated.height // 2
+        img = rotated.crop((cx - 360, cy - 640, cx + 360, cy + 640))
         img.save(badge)
 
         tmp_out = target.with_suffix(".tmp.mp4")
@@ -369,5 +388,10 @@ def generate_video_package(package: dict[str, Any], clean_target: Path, preview_
     else:
         info = _local_motion_generate(package, clean_target)
     info["audio_status"] = _apply_recorded_audio(package, clean_target)
-    _burn_watermark(clean_target, preview_target)
+    _burn_watermark(
+        clean_target,
+        preview_target,
+        user_id=str(package.get("user_id") or ""),
+        email=str(package.get("user_email") or ""),
+    )
     return info

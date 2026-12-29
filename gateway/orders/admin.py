@@ -187,7 +187,9 @@ def approve(pid: UUID, tasks: BackgroundTasks, hardware: Hardware, uid: UUID = D
 @router.post("/{pid}/upload")
 def upload(pid: UUID, file: UploadFile, uid: UUID = Depends(operator)):
     with db() as c:
-        state, d, _, previous, *_ = request_row(c, pid)
+        state, d, owner, previous, *_ = request_row(c, pid)
+        urow = c.execute("SELECT email FROM voxora_v2.users WHERE id=%s", (owner,)).fetchone()
+        owner_email = urow[0] if urow else ""
     if state not in ("production", "staged"):
         raise HTTPException(409, "Approve this request before uploading.")
     if not file.size or file.size > 512 * 1024**2:
@@ -201,7 +203,7 @@ def upload(pid: UUID, file: UploadFile, uid: UUID = Depends(operator)):
         with src.open("rb") as f:
             if f.read(12)[4:8] != b"ftyp":
                 raise HTTPException(422, "Upload an MP4 video.")
-        _burn_watermark(src, storage.get_path(preview))
+        _burn_watermark(src, storage.get_path(preview), user_id=str(owner), email=owner_email)
         with db() as c:
             current = request_row(c, pid)
             if current[0] != state or current[3] != previous:
