@@ -105,7 +105,7 @@ def apply_ai_edit(glb_path: Path, instruction: str) -> dict[str, Any]:
                     "https://velona.in/v1/chat/completions",
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                     json={
-                        "model": setting("VELONA_MODEL", "google/gemini-2.5-flash-lite"),
+                        "model": setting("VELONA_MODEL", "google/gemini-3.5-flash-lite"),
                         "temperature": 0.2,
                         "max_tokens": 250,
                         "messages": [

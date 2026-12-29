@@ -60,7 +60,7 @@ def _complete_with_meta(
     key = setting("VELONA_API_KEY")
     if not key:
         raise HTTPException(503, "VELONA_API_KEY is not configured.")
-    fallback = setting("VELONA_MODEL", "google/gemini-2.5-flash-lite")
+    fallback = setting("VELONA_MODEL", "google/gemini-3.5-flash-lite")
     if models is not None:
         candidates = list(dict.fromkeys(m for m in models if m))
     else:
@@ -388,7 +388,7 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
         "Reply ONLY as valid JSON: "
         '{"reply": string, "slots": {"video_type": str, "duration": str, "theme": str, "audience": str, "goal": str, "key_angles": str, "cta": str}, "auto_generate": bool}'
     )
-    creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
+    creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-3.8-flash")
     raw = _complete(system, msgs, 2200, model=creative_model)
     try:
         parsed = _parse_json(raw)
@@ -421,7 +421,7 @@ def creative_turn(profile: dict, brief: dict, history: list[dict], message: str)
 
 def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[str, Any]:
     context = json.dumps({"product_profile": profile, "brief": brief, "conversation": history[-24:]}, ensure_ascii=False)
-    creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-2.5-flash")
+    creative_model = setting("VELONA_CREATIVE_MODEL", "google/gemini-3.8-flash")
     raw = _complete(
         "You are Voxora's Principal Commercial Reel Director, Scriptwriter, and Cinematographer.\n"
         "Turn the brief and full conversation into a shoot-ready, high-converting commercial storyboard.\n\n"
