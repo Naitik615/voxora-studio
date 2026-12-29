@@ -416,6 +416,7 @@ export function StudioView({
                       )}
                       <small className="hint" style={{ display: 'block' }}>
                         Camera: {s.camera} · Angle: {s.product_angle}
+                        {s.product_role && <div>Product · {s.product_role==='isolated'?'Shown alone':s.product_role==='interaction'?'In the action':'Off screen'}</div>}
                       </small>
                       {ext.render && (
                         <small className="hint" style={{ display: 'block' }}>

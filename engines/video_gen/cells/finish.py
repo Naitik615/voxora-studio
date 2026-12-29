@@ -63,7 +63,7 @@ graph = ["[0:v]scale=1080:1920:flags=lanczos,setsar=1,fps=30[v0]"]
 start = n = 0
 for i, scene in enumerate(board["scenes"]):
     end = start + int(scene["seconds"])
-    text = str(scene.get("on_screen_text") or "").strip(" '\"")
+    text = str(scene.get("on_screen_text") or "").strip()
     if text.lower() not in ("", "none", "n/a", "null", "-"):
         file = f"title{i}.png"
         title_card(text, file)

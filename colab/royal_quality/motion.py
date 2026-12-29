@@ -27,14 +27,15 @@ def setup():
         torch_dtype=pt.bfloat16 if high else pt.float16,
         device_map={"":0},use_safetensors=True,**options).eval()
     embeddings={}
-    for line in dict.fromkeys([negative]+[shot[3]+style for shot in shots]):
+    active=[shot for shot in shots if "verify_lock" not in globals() or data["plan"][int(shot[0][5:7])-1]["source"]!="model"]
+    for line in dict.fromkeys([negative]+[shot[3]+style for shot in active]):
         tokens=tokenizer(line,return_tensors='pt').to('cuda')
-        if tokens.input_ids.shape[1]>128:
-            raise ValueError("Shorten this motion prompt to 128 tokens including style: "+line)
+        if tokens.input_ids.shape[1]>512:
+            raise ValueError("Shorten this motion prompt to 512 tokens including style: "+line)
         with pt.no_grad():
             enc=encoder(**tokens).last_hidden_state.float()
             if not pt.isfinite(enc).all():raise ValueError("Non-finite prompt embeddings. Check the selected model and runtime.")
-            embeddings[line]=pt.nn.functional.pad(enc,(0,0,0,128-enc.shape[1])).cpu()
+            embeddings[line]=pt.nn.functional.pad(enc,(0,0,0,max(128,enc.shape[1])-enc.shape[1])).cpu()
     del encoder,tokenizer,tokens,enc
     clear()
     if cinema:
@@ -153,7 +154,7 @@ def encode(frames,count,path):
         for i,frame in enumerate(list(frames)+[frames[-1]]*4):frame.save(Path(tmp)/f'{i:03}.png')
         temp=Path(tmp)/'take.mp4'
         subprocess.run(['ffmpeg','-v','error','-y','-framerate',f'{(len(frames)-1)*30}/{count}','-i',tmp+'/%03d.png',
-         '-vf','format=yuv420p,minterpolate=fps=30:mi_mode=mci:mc_mode=aobmc:vsbmc=1:scd=none',
+         '-vf','format=yuv420p,minterpolate=fps=30:mi_mode=mci:mc_mode=aobmc:vsbmc=1:scd=none'+(',scale=720:1280:flags=lanczos,setsar=1' if 'verify_lock' in globals() else ''),
          '-frames:v',str(count),'-c:v','libx264','-crf','14','-preset','fast',str(temp)],check=True)
         actual=subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','csv=p=0',str(temp)])
         assert int(actual)==count

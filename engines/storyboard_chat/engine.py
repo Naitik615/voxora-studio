@@ -431,6 +431,8 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         "3. Write actionable `visual` direction (set design, wardrobe, props, expression, exact product appearance from `product_profile` — NEVER guess or add unverified materials like 'diamonds', 'CZ', or '24K' unless explicitly stated in `product_profile`).\n"
         "4. Write pro `camera` direction (lens e.g. 85mm macro / 35mm POV, framing, movement like slow push-in, rack focus, orbit, match-cut transition).\n"
         "5. Include `lighting` (e.g. warm 3200K vanity key + soft gold rim light), `sfx` (foley/transition audio cues), `on_screen_text` (use \"\" if no text is needed — never write 'None'), and `product_angle` per scene.\n"
+        "Set product_role to isolated for a product-only studio shot, interaction for any person, hand, or environmental action involving the product, absent when the product is not visible. "
+        "For isolated shots specify a static camera, orbit, push-in or pull-back and the desired product angle.\n"
         "6. Include overall `hook_strategy`, `color_lighting`, and `music_style`. Scene `seconds` MUST sum EXACTLY to the requested duration.\n\n"
         "7. Direct scene audio. Set music to an action-specific instrumentation and dynamic cue or silence. "
         "Leave room for quiet and use silence for key reactions. music_db is the music target RMS (-26 to -16 dBFS), "
@@ -446,7 +448,7 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
         "and atmosphere justify it. Keep faces and products clear. Omit decorative effects by default.\n"
         "Return ONLY valid JSON: "
         '{"summary":string,"hook_strategy":string,"color_lighting":string,"music_style":string,'
-        '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string,'
+        '"scenes":[{"title":string,"seconds":number,"visual":string,"camera":string,"lighting":string,"sfx":string,"on_screen_text":string,"product_angle":string,"product_role":"isolated|interaction|absent",'
         '"render":{"surface":"matte|velvet|mirror|polished|glass","geometry":"reference|product_mesh|procedural_set",'
         '"materials":string,"motion":string,"texture_mapping":"reference|uv|procedural|uv_and_procedural",'
         '"repeated_objects":boolean,"static_set":boolean,"reflection":boolean,"visible_light_source":boolean,'
@@ -469,6 +471,8 @@ def build_storyboard(profile: dict, brief: dict, history: list[dict]) -> dict[st
             k: str(s.get(k, "")).strip()[:1000]
             for k in ("title", "visual", "camera", "lighting", "sfx", "on_screen_text", "product_angle")
         }
+        if s.get("product_role") in ("isolated", "interaction", "absent"):
+            item["product_role"] = s["product_role"]
         if item["on_screen_text"].lower() in ("none", "n/a", "null", "-"):
             item["on_screen_text"] = ""
         try:

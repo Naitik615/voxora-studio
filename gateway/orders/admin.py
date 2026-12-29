@@ -1,6 +1,10 @@
 """Operator-only production queue. Drafts are never exposed by customer routes."""
 
 import logging
+import json
+import subprocess
+from datetime import datetime, timezone
+from pydantic import BaseModel, StrictInt, StrictBool
 import shutil
 from uuid import UUID, uuid4
 
@@ -203,6 +207,16 @@ def upload(pid: UUID, file: UploadFile, uid: UUID = Depends(operator)):
         with src.open("rb") as f:
             if f.read(12)[4:8] != b"ftyp":
                 raise HTTPException(422, "Upload an MP4 video.")
+        seconds = sum(scene["seconds"] for scene in d["storyboard"]["scenes"])
+        info = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=nb_frames,avg_frame_rate,duration",
+            "-of", "json", str(src)
+        ], timeout=60))["streams"][0]
+        if (info.get("avg_frame_rate") != "30/1" or
+                info.get("nb_frames") != str(30 * seconds) or
+                abs(float(info["duration"]) - seconds) > 0.001):
+            raise HTTPException(422, f"Expected the approved {seconds}s at 30 fps.")
         _burn_watermark(src, storage.get_path(preview), user_id=str(owner), email=owner_email)
         with db() as c:
             current = request_row(c, pid)
@@ -225,8 +239,13 @@ def upload(pid: UUID, file: UploadFile, uid: UUID = Depends(operator)):
     return {"state": "staged"}
 
 
+class VisualReview(BaseModel):
+    product: StrictBool
+    scenes: list[StrictInt]
+
+
 @router.post("/{pid}/send")
-def publish(pid: UUID, draft: str, uid: UUID = Depends(operator)):
+def publish(pid: UUID, draft: str, uid: UUID = Depends(operator), body: VisualReview | None = None):
     with db() as c:
         state, d, owner, preview, clean, _ = request_row(c, pid)
         if (
@@ -235,6 +254,11 @@ def publish(pid: UUID, draft: str, uid: UUID = Depends(operator)):
             or not all(storage.exists(k) for k in (preview, clean))
         ):
             raise HTTPException(409, "Upload and check a draft before sending.")
+        required = list(range(1, len(d["storyboard"]["scenes"]) + 1))
+        if not body or not body.product or not required or body.scenes != required:
+            raise HTTPException(422, "Verify the product and each approved scene for this draft.")
+        d["visual_review"] = dict(draft=draft, operator=str(uid), product=True,
+                                  scenes=required, at=datetime.now(timezone.utc).isoformat())
         c.execute(
             """UPDATE voxora_v2.production_orders SET state='review',details=%s,updated_at=now()
                      WHERE project_id=%s""",

@@ -103,11 +103,13 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
   const [busy,work]=useState('');
   const [file,choose]=useState<File>();
   const [confirm,ask]=useState(false);
+  const [product,setProduct]=useState(false);
+  const [checked,setChecked]=useState<number[]>([]);
   const base='/production/'+row.id;
   const link=(name:string)=>apiUrl(base+'/files/'+name);
   useEffect(()=>{
     let active=true;
-    ask(false);
+    ask(false);setProduct(false);setChecked([]);
     api<Details>(base).then(v=>{if(active)set(v);}).catch(e=>{if(active)fail(String(e));});
     return ()=>{active=false;};
   },[base,row.updated]);
@@ -116,7 +118,7 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
     try{
       const body=new FormData();
       if(name==='upload'&&file)body.set('file',file);
-      const result=await api<{emailed?:boolean}>(base+'/'+name+(name==='send'?'?draft='+encodeURIComponent(d?.draft||''):''),hardware?jsonReq(hardware):{method:'POST',body:name==='upload'?body:undefined});
+      const result=await api<{emailed?:boolean}>(base+'/'+name+(name==='send'?'?draft='+encodeURIComponent(d?.draft||''):''),hardware?jsonReq(hardware):name==='send'?jsonReq({product,scenes:[...checked].sort((a,b)=>a-b)}):{method:'POST',body:name==='upload'?body:undefined});
       if(result.emailed===false)fail('Preview published in Studio. Email delivery failed.');
       choose(undefined);ask(false);
     }catch(e){fail(String(e));}
@@ -155,8 +157,17 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
       {staged&&<><h3>Customer preview</h3>
         <video controls src={link('preview')+'?v='+encodeURIComponent(row.updated)}/>
         <p><a href={link('master')} target="_blank" rel="noreferrer">Review clean master</a></p>
+        <h3>Verify this draft before sending</h3>
+        <label><input type="checkbox" checked={product} onChange={e=>{setProduct(e.target.checked);ask(false);}}/>
+          I checked the shape, colours and branding against {d.model?'the submitted 3D model':'the photos (no 3D model supplied)'}, including every interaction.</label>
+        {d.storyboard.scenes.map((s,i)=><p key={i}><label>
+          <input type="checkbox" checked={checked.includes(i+1)} onChange={e=>{
+            setChecked(e.target.checked?[...checked,i+1]:checked.filter(n=>n!==i+1));ask(false);
+          }}/> Scene {i+1} matches the approved action, camera, timing and copy · {s.seconds}s
+          <br/>{s.visual} {s.camera}
+        </label></p>)}
         {confirm&&<p>Publish to {row.email} and send the ready notification?</p>}
-        <button className="primary" disabled={!!busy||!!file} onClick={()=>confirm?action('send'):ask(true)}>{confirm?'Confirm and notify customer':'Send preview'}</button>
+        <button className="primary" disabled={!!busy||!!file||!product||!checked.length||checked.length!==d.storyboard.scenes.length} onClick={()=>confirm?action('send'):ask(true)}>{confirm?'Confirm and notify customer':'Send preview'}</button>
         {confirm&&<button className="secondary" onClick={()=>ask(false)}>Cancel</button>}
       </>}
     </>}

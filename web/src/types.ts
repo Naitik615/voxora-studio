@@ -50,6 +50,7 @@ export type Scene = {
   camera: string;
   on_screen_text: string;
   product_angle: string;
+  product_role?: 'isolated' | 'interaction' | 'absent';
 };
 
 export type Storyboard = {

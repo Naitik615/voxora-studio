@@ -55,6 +55,19 @@ def _send_email(uid: UUID, pid: UUID, stage: str) -> bool:
     return send_email(email, subject, f"{body}\n\nStudio: {origin}/", idempotency_key=f"voxora-{stage}-{pid}")
 
 
+def model_digest(key):
+    if not key:
+        return None
+    try:
+        with storage.get_path(key).open("rb") as f:
+            h=hashlib.sha256()
+            for block in iter(lambda:f.read(1024*1024), b""):
+                h.update(block)
+            return h.hexdigest()
+    except OSError as exc:
+        raise HTTPException(409,"The product model is missing. Restore it and refresh the quote.") from exc
+
+
 def _order_row(c, pid: UUID):
     return c.execute(
         """SELECT state, amount_paise, currency, generator, issue, details,
@@ -120,6 +133,8 @@ def finalize_quote(pid: UUID, body: QualitySelection, uid: UUID = Depends(curren
         if board_hash != body.storyboard_hash:
             raise HTTPException(409,"Storyboard changed. Reload before pricing.")
         quote = compute_quote(board,quality=body.quality)
+        model_row=c.execute("SELECT storage_key FROM voxora_v2.product_models WHERE product_id=%s",(proj[2],)).fetchone()
+        digest=model_digest(model_row[0] if model_row else None)
         generator = "operator"
         c.execute(
             """INSERT INTO voxora_v2.production_orders
@@ -135,7 +150,7 @@ def finalize_quote(pid: UUID, body: QualitySelection, uid: UUID = Depends(curren
                 quote["amount_paise"],
                 quote["currency"],
                 generator,
-                Jsonb({"quality":body.quality,"quote_id":str(uuid4()),"product_id": str(proj[2]), "seconds": quote["seconds"], "storyboard": board, "test": test_mode()}),
+                Jsonb({"model_digest":digest,"quality":body.quality,"quote_id":str(uuid4()),"product_id": str(proj[2]), "seconds": quote["seconds"], "storyboard": board, "test": test_mode()}),
             ),
         )
         return _order_dict(_order_row(c, pid))
@@ -181,6 +196,10 @@ def submit_order(pid: UUID, body: GenerationConsent, uid: UUID = Depends(current
         except OSError as exc:
             shutil.rmtree(storage.get_path(folder),ignore_errors=True)
             raise HTTPException(409,"Could not preserve the product files. Check storage and retry.") from exc
+        snapshot_digest=model_digest(f"{folder}/model.glb" if prod[3] else None)
+        if snapshot_digest!=details.get("model_digest"):
+            shutil.rmtree(storage.get_path(folder),ignore_errors=True)
+            raise HTTPException(409,"The 3D model changed. Lock and confirm a fresh quote.")
         details.update(folder=folder,product=dict(name=prod[0],description=prod[1],profile=prod[2] or {}),
                        photos=[dict(filename=f,angle=a,original=i in originals) for i,(f,a,_) in enumerate(photos)],model=bool(prod[3]))
         c.execute("""UPDATE voxora_v2.production_orders SET state='submitted',generator='operator',details=%s,

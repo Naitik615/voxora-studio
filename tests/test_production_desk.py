@@ -249,7 +249,7 @@ class DeskIntegration(unittest.TestCase):
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=blue:s=108x192:r=30:d=1",
+                "color=c=blue:s=108x192:r=30:d=5",
                 str(path_mp4),
             ],
             check=True,
@@ -268,7 +268,11 @@ class DeskIntegration(unittest.TestCase):
         self.assertEqual(api.get(desk + "files/master").status_code, 403)
         self.assertNotIn("folder", api.get(path + "order").text)
         acting = admin
-        self.assertEqual(api.post(desk + "send?draft=" + draft).status_code, 200)
+        send = desk + "send?draft=" + draft
+        self.assertEqual(api.post(send).status_code, 422)
+        self.assertEqual(api.post(send,json={"product":True,"scenes":[]}).status_code,422)
+        self.assertEqual(api.post(send,json={"product":False,"scenes":[1]}).status_code,422)
+        self.assertEqual(api.post(send,json={"product":True,"scenes":[1]}).status_code,200)
         self.assertEqual(api.post(desk + "send?draft=" + draft).status_code, 409)
         self.assertEqual(mail.call_count, 2)
         acting = owner

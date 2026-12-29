@@ -1,4 +1,6 @@
 import json
+import base64
+from contextlib import chdir
 import os
 import subprocess
 import tempfile
@@ -27,7 +29,12 @@ class GeneratorTests(unittest.TestCase):
                 photos=[dict(angle="side")],
                 model=True,
                 product={"name": "camera"},
-                storyboard={"scenes": [{"seconds": 6}, {"seconds": 2}]},
+                storyboard={
+                    "scenes": [
+                        {"seconds": 6, "visual": "Director checks watch"},
+                        {"seconds": 2, "visual": "Camera closeup", "camera": "Orbit"},
+                    ]
+                },
             )
             shots = [
                 dict(
@@ -151,6 +158,107 @@ class ReviewTests(unittest.TestCase):
             approved=False, issues=["Missing athlete"], shots=[self.correct]
         )
 
+    def test_model_and_board_guards(self):
+        model = Path(self.tmp) / "model.glb"
+        model.write_bytes(b"approved")
+        self.order.update(model=True)
+        scene = self.order["storyboard"]["scenes"][0]
+        scene.update(
+            product_role="isolated", visual="Bottle closeup", camera="Orbit", seconds=2
+        )
+        plan = gen.validate_plan(
+            self.order, {"shots": [dict(self.correct, prompt="Fly over a city")]}
+        )
+        self.assertEqual(plan[0]["source"], "model")
+        self.assertEqual(plan[0]["prompt"], "Bottle closeup Orbit")
+        data = gen.payload(self.order, plan)
+        self.order.update(model_digest=data["model_digest"])
+        ns = dict(
+            data=data,
+            board=data["board"],
+            shots=data["shots"],
+            Path=Path,
+            json=json,
+            base64=base64,
+        )
+        with chdir(self.tmp):
+            model.unlink()
+            exec((gen.CELLS / "lock.py").read_text(), ns)
+            self.assertEqual(model.read_bytes(), b"approved")
+            model.write_bytes(b"replaced")
+            with self.assertRaisesRegex(ValueError, "model.glb"):
+                ns["verify_lock"]()
+            with self.assertRaisesRegex(ValueError, "model changed"):
+                gen.payload(self.order, plan)
+            model.write_bytes(b"approved")
+            scene["visual"] = "New action"
+            with self.assertRaisesRegex(ValueError, "storyboard"):
+                ns["verify_lock"]()
+        scene.update(product_role="interaction")
+        self.assertEqual(
+            gen.validate_plan(
+                self.order, {"shots": [dict(self.first, source="model")]}
+            )[0]["source"],
+            "scene",
+        )
+
+    def test_mesh_route_and_cut_checks(self):
+        with chdir(self.tmp):
+            Path("model.glb").write_bytes(b"mesh")
+            self.order.update(model=True)
+            self.order["storyboard"]["scenes"] = [
+                dict(seconds=1, visual=v, product_role="isolated")
+                for v in ("Front", "Side")
+            ]
+            data = gen.payload(
+                self.order, gen.validate_plan(self.order, {"shots": [self.first] * 2})
+            )
+            ns = dict(
+                data=data,
+                board=data["board"],
+                shots=data["shots"],
+                Path=Path,
+                json=json,
+                base64=base64,
+                cache=Path("takes"),
+                subprocess=subprocess,
+                TAKES=2,
+                PICKS={},
+                display=lambda v: None,
+                Video=lambda *a, **k: None,
+            )
+            ns["cache"].mkdir()
+            for cell in ("lock", "blender"):
+                exec((gen.CELLS / (cell + ".py")).read_text(), ns)
+            compile(ns["BLENDER"], "Blender", "exec")
+
+            def fake_hero(scene, start, count, path):
+                self.assertEqual((start, count), (0, 30))
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=blue:s=108x192:r=30:d=1",
+                        str(path),
+                    ],
+                    check=True,
+                )
+
+            ns["hero"] = fake_hero
+            exec((gen.CELLS / "render.py").read_text(), ns)
+            ns["verify_cut"]()
+            ns["clips"].reverse()
+            with self.assertRaisesRegex(ValueError, "Reordered"):
+                ns["verify_cut"]()
+            ns["clips"].reverse()
+            ns["clips"][0].write_bytes(b"substitution")
+            with self.assertRaisesRegex(ValueError, "changed clip"):
+                ns["verify_cut"]()
+
     def test_repair_then_fresh_review(self):
         answers = [dict(shots=[self.first]), self.reject, self.passed]
         with patch.object(
@@ -166,7 +274,7 @@ class ReviewTests(unittest.TestCase):
             self.assertIn(b"StableDiffusionXLPipeline", blob)
             self.assertNotIn(b"import bpy", blob)
         self.assertIn(
-            "Runner on track", call.call_args.args[1][0]["content"][-1]["text"]
+            "Runner holding bottle", call.call_args.args[1][0]["content"][-1]["text"]
         )
 
     def test_never_publish_on_repeated_rejection(self):
