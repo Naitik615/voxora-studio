@@ -40,7 +40,7 @@ export function StudioView({
   const [chatMsg, setChatMsg] = useState('');
   const [anim2d, setAnim2d] = useState<{ product_id: string | null; photo_ids: string[]; has_model?: boolean; frames: AnimFrame[] } | null>(null);
   const [animBusy, setAnimBusy] = useState(false);
-  const [animProgress, setAnimProgress] = useState<{ pct: number; completed: number; total: number; current?: string } | null>(null);
+  const [animProgress, setAnimProgress] = useState<{ pct: number; completed: number; total: number; current?: string; message?: string } | null>(null);
   const [order, setOrder] = useState<Order>({ state: 'none', test_mode: true });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -206,7 +206,7 @@ export function StudioView({
       let res = await api<{
         state?: string;
         error?: string;
-        result?: { pct?: number; completed?: number; total?: number; current?: string } | null;
+        result?: { pct?: number; completed?: number; total?: number; current?: string; message?: string; queued?: boolean } | null;
         product_id?: string | null;
         photo_ids?: string[];
         has_model?: boolean;
@@ -220,12 +220,13 @@ export function StudioView({
       for (let i = 0; i < 180; i++) {
         await new Promise((r) => setTimeout(r, 1500));
         res = await api(`/projects/${project.id}/preview-2d/status`);
-        if (res.result && typeof res.result.pct === 'number') {
+        if (res.result) {
           setAnimProgress({
-            pct: res.result.pct,
+            pct: typeof res.result.pct === 'number' ? res.result.pct : 0,
             completed: res.result.completed ?? 0,
             total: res.result.total ?? (story?.storyboard?.scenes.length || 0),
             current: res.result.current,
+            message: res.result.message,
           });
         }
         if (res.state === 'done' && res.frames) {
@@ -617,6 +618,11 @@ export function StudioView({
                             }}
                           />
                         </div>
+                        {animProgress.message && (
+                          <small className="hint" style={{ display: 'block', marginTop: 6, color: '#92400e' }}>
+                            {animProgress.message}
+                          </small>
+                        )}
                         {animProgress.current && (
                           <small className="hint" style={{ display: 'block', marginTop: 6 }}>
                             Latest completed: {animProgress.current}

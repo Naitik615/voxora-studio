@@ -1,21 +1,129 @@
-"""In-process dispatcher with persistent job status (interrupted work fails at startup)."""
+"""In-process dispatcher with 50% CPU-capped queue management and persistent job status."""
 from __future__ import annotations
 
 import logging
+import os
+import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
+from .config import setting
 from .db import db
 
 _executors: dict[str, ThreadPoolExecutor] = {
-    "model_3d": ThreadPoolExecutor(max_workers=2, thread_name_prefix="eng-3d"),
-    "pixel_preview": ThreadPoolExecutor(max_workers=2, thread_name_prefix="eng-px"),
-    "anim_2d": ThreadPoolExecutor(max_workers=2, thread_name_prefix="eng-2d"),
+    "model_3d": ThreadPoolExecutor(max_workers=1, thread_name_prefix="eng-3d"),
+    "pixel_preview": ThreadPoolExecutor(max_workers=1, thread_name_prefix="eng-px"),
+    "anim_2d": ThreadPoolExecutor(max_workers=1, thread_name_prefix="eng-2d"),
     "video_gen": ThreadPoolExecutor(max_workers=1, thread_name_prefix="eng-vid"),
 }
+_HEAVY_LOCK = Lock()
+_LAST_PROC_STAT: tuple[int, int] | None = None
+
+
+def max_cpu_pct() -> float:
+    try:
+        return max(20.0, min(95.0, float(setting("VOXORA_MAX_CPU_PCT", "50") or 50)))
+    except ValueError:
+        return 50.0
+
+
+def cpu_usage_pct() -> float:
+    """Measure live CPU utilization % (/proc/stat on Linux, loadavg fallback on macOS)."""
+    global _LAST_PROC_STAT
+    proc_stat = Path("/proc/stat")
+    if proc_stat.is_file():
+        try:
+            parts = proc_stat.read_text(encoding="utf-8").splitlines()[0].split()[1:]
+            nums = [int(x) for x in parts[:8]]
+            idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+            total = sum(nums)
+            prev = _LAST_PROC_STAT
+            _LAST_PROC_STAT = (idle, total)
+            if prev and total > prev[1]:
+                d_total = total - prev[1]
+                d_idle = idle - prev[0]
+                return round(max(0.0, min(100.0, 100.0 * (1.0 - d_idle / d_total))), 1)
+        except Exception:
+            pass
+    try:
+        cores = max(1, os.cpu_count() or 1)
+        load1 = os.getloadavg()[0]
+        return round(max(0.0, min(100.0, (load1 / cores) * 100.0)), 1)
+    except Exception:
+        return 0.0
+
+
+def _queue_position(job_id: UUID) -> int:
+    try:
+        with db() as c:
+            row = c.execute(
+                """SELECT count(*) FROM voxora_v2.jobs
+                   WHERE state='queued' AND created_at <= (SELECT created_at FROM voxora_v2.jobs WHERE id=%s)""",
+                (job_id,),
+            ).fetchone()
+        return max(1, int(row[0])) if row else 1
+    except Exception:
+        return 1
+
+
+def _wait_for_cpu_headroom(job_id: UUID) -> None:
+    limit = max_cpu_pct()
+    while True:
+        cpu = cpu_usage_pct()
+        if cpu < limit:
+            return
+        pos = _queue_position(job_id)
+        msg = (
+            f"Our server is handling high demand right now (CPU {cpu:.0f}% / {limit:.0f}% limit). "
+            f"Your request is safely queued at position #{pos} and will start automatically."
+        )
+        try:
+            with db() as c:
+                c.execute(
+                    "UPDATE voxora_v2.jobs SET result=%s, updated_at=now() WHERE id=%s AND state='queued'",
+                    (Jsonb({"queued": True, "position": pos, "cpu_pct": cpu, "max_cpu_pct": limit, "message": msg}), job_id),
+                )
+        except Exception:
+            pass
+        time.sleep(2.5)
+
+
+def queue_overview() -> dict[str, Any]:
+    cpu = cpu_usage_pct()
+    limit = max_cpu_pct()
+    queued = 0
+    running = 0
+    try:
+        with db() as c:
+            rows = c.execute(
+                "SELECT state, count(*) FROM voxora_v2.jobs WHERE state IN ('queued','running') GROUP BY state"
+            ).fetchall()
+        for state, cnt in rows:
+            if state == "queued":
+                queued = int(cnt)
+            elif state == "running":
+                running = int(cnt)
+    except Exception:
+        pass
+    throttled = cpu >= limit
+    msg = (
+        f"High server load ({cpu:.0f}% / {limit:.0f}% cap). New tasks are queued safely."
+        if throttled
+        else "Server capacity is healthy."
+    )
+    return {
+        "cpu_pct": cpu,
+        "max_cpu_pct": limit,
+        "queued_jobs": queued,
+        "running_jobs": running,
+        "throttled": throttled,
+        "message": msg,
+    }
 
 
 def enqueue(
@@ -50,12 +158,14 @@ def enqueue(
 
     def _run() -> None:
         try:
-            with db() as c:
-                c.execute(
-                    "UPDATE voxora_v2.jobs SET state='running', updated_at=now() WHERE id=%s",
-                    (job_id,),
-                )
-            result = runner(job_id, payload)
+            with _HEAVY_LOCK:
+                _wait_for_cpu_headroom(job_id)
+                with db() as c:
+                    c.execute(
+                        "UPDATE voxora_v2.jobs SET state='running', updated_at=now() WHERE id=%s",
+                        (job_id,),
+                    )
+                result = runner(job_id, payload)
             with db() as c:
                 c.execute(
                     "UPDATE voxora_v2.jobs SET state='done', result=%s, error=NULL, updated_at=now() WHERE id=%s",
