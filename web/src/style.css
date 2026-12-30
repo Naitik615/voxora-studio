@@ -857,6 +857,79 @@ textarea {
   display: block;
 }
 
+.studio-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.studio-head h2 {
+  margin: 0;
+}
+
+.studio-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  background: #f1f3f8;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.studio-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.studio-tab:hover {
+  color: var(--navy);
+}
+
+.studio-tab.active {
+  background: #fff;
+  color: var(--navy);
+  box-shadow: 0 2px 6px rgba(19, 27, 46, 0.08);
+}
+
+.brief-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: #f8f9fc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.brief-strip strong {
+  color: var(--navy);
+}
+
+.scene-scroll {
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-bottom: 12px;
+}
+
+.studio-card {
+  display: flex;
+  flex-direction: column;
+}
+
 @media (max-width: 900px) {
   .landing-hero {
     grid-template-columns: 1fr;
