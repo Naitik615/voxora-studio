@@ -29,6 +29,8 @@ function App() {
   const [projName, setProjName] = useState('');
   const [projProd, setProjProd] = useState('');
   const [showNewProj, setShowNewProj] = useState(false);
+  const [projBusy, setProjBusy] = useState(false);
+  const [projErr, setProjErr] = useState('');
 
   async function refresh() {
     const [p, j, h] = await Promise.all([
@@ -183,7 +185,7 @@ function App() {
               <div className="step-card">
                 <div className="step-num">2</div>
                 <h3>100% Storyboard Studio</h3>
-                <p style={{ margin: 0 }}>Chat with Voxora AI until direction reaches 100%, then preview your looped pixel storyboard.</p>
+                <p style={{ margin: 0 }}>Chat with Voxora AI until direction reaches 100%, then preview your 2D animated storyboard.</p>
               </div>
               <div className="step-card">
                 <div className="step-num">3</div>
@@ -246,7 +248,7 @@ function App() {
           <section>
             <div className="section-bar">
               <h2>Your Projects</h2>
-              <button className="primary" onClick={() => setShowNewProj(true)}>
+              <button className="primary" onClick={() => { setProjErr(''); setShowNewProj(true); }}>
                 + New Project
               </button>
             </div>
@@ -265,6 +267,7 @@ function App() {
                       onClick={async () => {
                         if (!window.confirm(`Delete "${p.name}"?`)) return;
                         await api(`/projects/${p.id}`, { method: 'DELETE' });
+                        if (activeProject?.id === p.id) setActiveProject(null);
                         await refresh();
                       }}
                     >
@@ -289,21 +292,52 @@ function App() {
             )}
 
             {showNewProj && (
-              <div className="sheet-backdrop" onClick={() => setShowNewProj(false)}>
+              <div
+                className="sheet-backdrop"
+                onClick={() => !projBusy && setShowNewProj(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !projBusy) setShowNewProj(false);
+                }}
+              >
                 <div className="sheet-card" role="dialog" aria-modal="true" aria-label="New Project" onClick={(e) => e.stopPropagation()}>
                   <div className="sheet-head">
                     <h2>New Project</h2>
-                    <button type="button" className="text-btn" onClick={() => setShowNewProj(false)} aria-label="Close">
+                    <button type="button" className="text-btn" disabled={projBusy} onClick={() => setShowNewProj(false)} aria-label="Close">
                       ✕
                     </button>
                   </div>
+                  {projErr && <p className="inline-error" role="alert">{projErr}</p>}
                   <label>
                     Project Name
-                    <input autoFocus value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="e.g. Launch Reel" />
+                    <input
+                      autoFocus
+                      disabled={projBusy}
+                      value={projName}
+                      onChange={(e) => setProjName(e.target.value)}
+                      onKeyDown={async (e) => {
+                        if (e.key === 'Enter' && projName.trim() && !projBusy) {
+                          e.preventDefault();
+                          setProjBusy(true);
+                          setProjErr('');
+                          try {
+                            await api('/projects', jsonReq({ name: projName, product_id: projProd || null }));
+                            setProjName('');
+                            setProjProd('');
+                            setShowNewProj(false);
+                            await refresh();
+                          } catch (err) {
+                            setProjErr(err instanceof Error ? err.message : 'Could not create project');
+                          } finally {
+                            setProjBusy(false);
+                          }
+                        }
+                      }}
+                      placeholder="e.g. Launch Reel"
+                    />
                   </label>
                   <label>
                     Import Product (optional)
-                    <select value={projProd} onChange={(e) => setProjProd(e.target.value)}>
+                    <select disabled={projBusy} value={projProd} onChange={(e) => setProjProd(e.target.value)}>
                       <option value="">Choose later</option>
                       {products.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -313,21 +347,29 @@ function App() {
                     </select>
                   </label>
                   <div className="controls" style={{ justifyContent: 'flex-end', marginBottom: 0 }}>
-                    <button type="button" className="secondary" onClick={() => setShowNewProj(false)}>
+                    <button type="button" className="secondary" disabled={projBusy} onClick={() => setShowNewProj(false)}>
                       Cancel
                     </button>
                     <button
                       className="primary"
-                      disabled={!projName.trim()}
+                      disabled={projBusy || !projName.trim()}
                       onClick={async () => {
-                        await api('/projects', jsonReq({ name: projName, product_id: projProd || null }));
-                        setProjName('');
-                        setProjProd('');
-                        setShowNewProj(false);
-                        await refresh();
+                        setProjBusy(true);
+                        setProjErr('');
+                        try {
+                          await api('/projects', jsonReq({ name: projName, product_id: projProd || null }));
+                          setProjName('');
+                          setProjProd('');
+                          setShowNewProj(false);
+                          await refresh();
+                        } catch (err) {
+                          setProjErr(err instanceof Error ? err.message : 'Could not create project');
+                        } finally {
+                          setProjBusy(false);
+                        }
                       }}
                     >
-                      Create Project
+                      {projBusy ? 'Creating…' : 'Create Project'}
                     </button>
                   </div>
                 </div>

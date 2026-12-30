@@ -363,16 +363,20 @@ export function ProductsView({
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const [createErr, setCreateErr] = useState('');
 
   async function create() {
-    if (!name.trim()) return;
+    if (!name.trim() || busy) return;
     setBusy(true);
+    setCreateErr('');
     try {
       await api('/products', jsonReq({ name, description }));
       setName('');
       setDescription('');
       setShowNew(false);
       await onRefresh();
+    } catch (e) {
+      setCreateErr(e instanceof Error ? e.message : 'Could not save product');
     } finally {
       setBusy(false);
     }
@@ -382,7 +386,7 @@ export function ProductsView({
     <section>
       <div className="section-bar">
         <h2>Saved Products</h2>
-        <button className="primary" onClick={() => setShowNew(true)}>
+        <button className="primary" onClick={() => { setCreateErr(''); setShowNew(true); }}>
           + New Product
         </button>
       </div>
@@ -395,28 +399,48 @@ export function ProductsView({
       )}
 
       {showNew && (
-        <div className="sheet-backdrop" onClick={() => setShowNew(false)}>
+        <div
+          className="sheet-backdrop"
+          onClick={() => !busy && setShowNew(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !busy) setShowNew(false);
+          }}
+        >
           <div className="sheet-card" role="dialog" aria-modal="true" aria-label="New Product" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-head">
               <h2>New Product</h2>
-              <button type="button" className="text-btn" onClick={() => setShowNew(false)} aria-label="Close">
+              <button type="button" className="text-btn" disabled={busy} onClick={() => setShowNew(false)} aria-label="Close">
                 ✕
               </button>
             </div>
+            {createErr && <p className="inline-error" role="alert">{createErr}</p>}
             <label>
               Name
-              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Amber Botanical Shampoo" />
+              <input
+                autoFocus
+                disabled={busy}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && name.trim() && !busy) {
+                    e.preventDefault();
+                    void create();
+                  }
+                }}
+                placeholder="e.g. Amber Botanical Shampoo"
+              />
             </label>
             <label>
               Product Details
               <textarea
+                disabled={busy}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Shape, materials, label text, and details that must stay accurate"
               />
             </label>
             <div className="controls" style={{ justifyContent: 'flex-end', marginBottom: 0 }}>
-              <button type="button" className="secondary" onClick={() => setShowNew(false)}>
+              <button type="button" className="secondary" disabled={busy} onClick={() => setShowNew(false)}>
                 Cancel
               </button>
               <button className="primary" disabled={busy || !name.trim()} onClick={create}>
