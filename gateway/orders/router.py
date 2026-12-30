@@ -19,7 +19,7 @@ from gateway.auth.router import current_user
 from gateway.core import storage
 from gateway.core.config import setting, test_mode
 from gateway.core.db import db
-from gateway.core.mailer import send_email
+from gateway.core.mailer import build_branded_email, send_email
 from gateway.projects.router import require_project
 from gateway.studio.router import compute_quote
 
@@ -40,19 +40,51 @@ def _send_email(uid: UUID, pid: UUID, stage: str) -> bool:
     origin = setting("VOXORA_PUBLIC_URL").rstrip("/") or "https://voxora-studio-mu.vercel.app"
     with db() as c:
         row = c.execute(
-            "SELECT u.email, p.name FROM voxora_v2.users u JOIN voxora_v2.projects p ON p.user_id=u.id WHERE u.id=%s AND p.id=%s",
+            "SELECT u.email, u.full_name, p.name FROM voxora_v2.users u JOIN voxora_v2.projects p ON p.user_id=u.id WHERE u.id=%s AND p.id=%s",
             (uid, pid),
         ).fetchone()
     if not row:
         return False
-    email, name = row
+    email, full_name, name = row
+    display_name = full_name or email.split("@")[0]
     subjects = {
-        "submitted": ("Voxora order confirmed", f"Your request for '{name}' is awaiting studio review."),
-        "review": ("Your Voxora preview is ready", f"The watermarked preview for '{name}' is ready to review."),
-        "paid": ("Your Voxora clean video is ready", f"Payment verified! Download your clean video for '{name}'."),
+        "submitted": (
+            "Voxora order confirmed",
+            "Order confirmed",
+            [
+                f"Your video production request for '{name}' has been received.",
+                "Our team is reviewing your storyboard and product photos. We will notify you as soon as your preview is ready.",
+            ],
+        ),
+        "review": (
+            "Your Voxora preview is ready",
+            "Preview ready for review",
+            [
+                f"The watermarked preview for '{name}' is now ready in your Voxora Studio.",
+                "Watch the preview and approve it to unlock your clean final HD download.",
+            ],
+        ),
+        "paid": (
+            "Your Voxora clean video is ready",
+            "Payment verified — Clean video unlocked",
+            [
+                f"Thank you! Payment has been verified for '{name}'.",
+                "Your clean, unwatermarked 1080p commercial video is ready to download in Voxora Studio.",
+            ],
+        ),
     }
-    subject, body = subjects.get(stage, ("Voxora update", f"Update for '{name}'."))
-    return send_email(email, subject, f"{body}\n\nStudio: {origin}/", idempotency_key=f"voxora-{stage}-{pid}")
+    subject, title, paragraphs = subjects.get(
+        stage,
+        ("Voxora update", "Project update", [f"There is a new update for your project '{name}'."]),
+    )
+    text, html = build_branded_email(
+        title,
+        display_name,
+        paragraphs,
+        cta_label="Open Voxora Studio",
+        cta_url=f"{origin}/",
+    )
+    return send_email(email, subject, text, idempotency_key=f"voxora-{stage}-{pid}", html=html)
 
 
 def model_digest(key):

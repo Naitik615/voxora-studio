@@ -15,25 +15,85 @@ from psycopg.types.json import Jsonb
 from engines.video_gen import production
 from engines.video_gen.hardware import Hardware
 from engines.video_gen.engine import _burn_watermark
-from gateway.auth.router import current_user
+from gateway.auth.router import current_user, session_user
 from gateway.core import storage
+from gateway.core.config import setting
 from gateway.core.db import db
+from gateway.core.mailer import build_branded_email, send_email
 from gateway.orders.router import _send_email
 
 router = APIRouter(prefix="/api/production", tags=["production"])
 
 
 @router.get("/access")
-def access(uid: UUID = Depends(current_user)):
+def access(uid: UUID = Depends(session_user)):
     from gateway.orders.router import operator_ids
     ids = operator_ids()
     return {"admin": uid in ids, "accepting": bool(ids)}
 
 
-def operator(uid: UUID = Depends(current_user)):
+def operator(uid: UUID = Depends(session_user)):
     if not access(uid)["admin"]:
         raise HTTPException(403, "Operator access required.")
     return uid
+
+
+@router.get("/users")
+def list_users(_uid: UUID = Depends(operator)):
+    with db() as c:
+        rows = c.execute(
+            """SELECT id, email, full_name, email_verified, approved, tier, created_at
+               FROM voxora_v2.users ORDER BY approved ASC, created_at DESC LIMIT 200"""
+        ).fetchall()
+    return [
+        {
+            "id": str(r[0]),
+            "email": r[1],
+            "full_name": r[2] or "",
+            "email_verified": bool(r[3]),
+            "approved": bool(r[4]),
+            "tier": r[5],
+            "created_at": r[6].isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.post("/users/{target_uid}/approve")
+def approve_user(target_uid: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            "UPDATE voxora_v2.users SET approved=true WHERE id=%s RETURNING email, full_name",
+            (target_uid,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "User not found.")
+    email, full_name = row
+    origin = setting("VOXORA_PUBLIC_URL", "https://voxora-studio-mu.vercel.app").rstrip("/")
+    text, html = build_branded_email(
+        "Your Voxora account is approved",
+        full_name or email.split("@")[0],
+        [
+            "Great news! Your Voxora Studio account has been approved by our admin team.",
+            "You can now sign in, add your products, and create studio-grade ad videos.",
+        ],
+        cta_label="Open Voxora Studio",
+        cta_url=f"{origin}/",
+    )
+    emailed = send_email(email, "Welcome to Voxora — Account Approved", text, html=html)
+    return {"approved": True, "emailed": emailed}
+
+
+@router.post("/users/{target_uid}/revoke")
+def revoke_user(target_uid: UUID, uid: UUID = Depends(operator)):
+    if target_uid == uid:
+        raise HTTPException(400, "Cannot revoke your own admin access.")
+    with db() as c:
+        row = c.execute("UPDATE voxora_v2.users SET approved=false WHERE id=%s RETURNING id", (target_uid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "User not found.")
+        c.execute("DELETE FROM voxora_v2.sessions WHERE user_id=%s", (target_uid,))
+    return {"approved": False}
 
 
 def request_row(c, pid):

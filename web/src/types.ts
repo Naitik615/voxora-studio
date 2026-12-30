@@ -1,7 +1,10 @@
 export type Me = {
   id: string;
   email: string;
+  full_name?: string;
   tier: 'standard' | 'premium';
+  email_verified?: boolean;
+  approved?: boolean;
 };
 
 export type Product = {

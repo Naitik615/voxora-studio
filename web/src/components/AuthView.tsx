@@ -21,6 +21,7 @@ export function AuthView({
   onBack?: () => void;
 }) {
   const [loginMode, setLoginMode] = useState(!initialRegister);
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [otpStep, setOtpStep] = useState(false);
@@ -35,7 +36,10 @@ export function AuthView({
     setError('');
     setInfoMsg('');
     try {
-      const res = await api<AuthResp>(loginMode ? '/auth/login' : '/auth/register', jsonReq({ email, password }));
+      const res = await api<AuthResp>(
+        loginMode ? '/auth/login' : '/auth/register',
+        jsonReq(loginMode ? { email, password } : { full_name: fullName, email, password }),
+      );
       if ('verification_required' in res && res.verification_required) {
         setOtpStep(true);
         setInfoMsg(
@@ -93,8 +97,8 @@ export function AuthView({
       <h1>{otpStep ? 'Verify your email' : loginMode ? 'Sign in to Voxora' : 'Create your studio'}</h1>
       <p>
         {otpStep
-          ? `Enter the 6-digit code for ${email}`
-          : 'Turn real product scans into truth-grounded 3D models and commercial ad videos.'}
+          ? `Enter the 6-digit code sent to ${email} to finish creating your account.`
+          : 'Turn your real product photos into studio-quality ad videos.'}
       </p>
 
       {otpStep ? (
@@ -121,6 +125,12 @@ export function AuthView({
         </form>
       ) : (
         <form onSubmit={submit}>
+          {!loginMode && (
+            <label>
+              Full Name
+              <input type="text" minLength={2} maxLength={120} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name or store name" required />
+            </label>
+          )}
           <label>
             Work Email
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@brand.com" required />

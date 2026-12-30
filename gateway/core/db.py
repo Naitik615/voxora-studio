@@ -27,13 +27,30 @@ def init_schema() -> None:
                 id uuid PRIMARY KEY,
                 email text UNIQUE NOT NULL,
                 canonical_email text NOT NULL,
+                full_name text NOT NULL DEFAULT '',
                 password_hash text NOT NULL,
                 tier text NOT NULL DEFAULT 'standard',
                 email_verified boolean NOT NULL DEFAULT false,
+                approved boolean NOT NULL DEFAULT false,
                 created_at timestamptz NOT NULL DEFAULT now()
             )"""
         )
         c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT false")
+        c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS full_name text NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS approved boolean NOT NULL DEFAULT true")
+        c.execute("ALTER TABLE voxora_v2.users ALTER COLUMN approved SET DEFAULT false")
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS voxora_v2.pending_signups (
+                email text PRIMARY KEY,
+                canonical_email text NOT NULL,
+                full_name text NOT NULL DEFAULT '',
+                password_hash text NOT NULL,
+                device_id text NOT NULL DEFAULT '',
+                ip_addr text NOT NULL DEFAULT '',
+                expires_at timestamptz NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )"""
+        )
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.email_otps (
                 email text PRIMARY KEY,

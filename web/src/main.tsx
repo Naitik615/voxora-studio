@@ -48,7 +48,7 @@ function App() {
     api<Me>('/me')
       .then(async (user) => {
         setMe(user);
-        await refresh();
+        if (user.approved !== false) await refresh();
       })
       .catch(() => {});
   }, [captureToken]);
@@ -58,6 +58,7 @@ function App() {
     if (!me) return;
     let active = true;
     api<{admin:boolean}>('/production/access').then(r=>{if(active)setAdminId(r.admin?me.id:'');}).catch(()=>setAdminId(''));
+    if (me.approved === false) return () => { active = false; };
     const timer=setInterval(()=>api<Project[]>('/projects').then(p=>{if(active)setProjects(p);}).catch(()=>{}),20000);
     return ()=>{active=false;clearInterval(timer);};
   }, [me]);
@@ -92,15 +93,19 @@ function App() {
         ) : (
           <>
             <nav>
-              <button className={tab === 'dashboard' ? 'active' : ''} onClick={() => setTab('dashboard')}>
-                Dashboard
-              </button>
-              <button className={tab === 'products' ? 'active' : ''} onClick={() => setTab('products')}>
-                Products
-              </button>
-              <button className={tab === 'projects' || tab === 'studio' ? 'active' : ''} onClick={() => setTab('projects')}>
-                Projects
-              </button>
+              {me.approved !== false && (
+                <>
+                  <button className={tab === 'dashboard' ? 'active' : ''} onClick={() => setTab('dashboard')}>
+                    Dashboard
+                  </button>
+                  <button className={tab === 'products' ? 'active' : ''} onClick={() => setTab('products')}>
+                    Products
+                  </button>
+                  <button className={tab === 'projects' || tab === 'studio' ? 'active' : ''} onClick={() => setTab('projects')}>
+                    Projects
+                  </button>
+                </>
+              )}
               {adminId===me.id && <button className={tab==='production'?'active':''} onClick={()=>setTab('production')}>Production</button>}
             </nav>
             <div className="account">
@@ -134,6 +139,28 @@ function App() {
               }}
             />
           )
+        ) : me.approved === false && adminId !== me.id ? (
+          <div className="auth-wrap card" style={{ maxWidth: 520, marginTop: 48 }}>
+            <img src="/voxora-logo.jpg" alt="Voxora" className="auth-logo" />
+            <span className="eyebrow">Application Submitted</span>
+            <h1>Waiting for admin approval</h1>
+            <p>
+              Hi <strong>{me.full_name || me.email}</strong>, your email is verified and your application has been submitted.
+              An admin will review and approve your access soon.
+            </p>
+            <div className="controls" style={{ justifyContent: 'center', marginTop: 20 }}>
+              <button
+                className="primary"
+                onClick={async () => {
+                  const fresh = await api<Me>('/me');
+                  setMe(fresh);
+                  if (fresh.approved !== false) await refresh();
+                }}
+              >
+                Check Approval Status
+              </button>
+            </div>
+          </div>
         ) : tab === 'production' && adminId===me.id ? (
           <ProductionDesk />
         ) : tab === 'dashboard' ? (

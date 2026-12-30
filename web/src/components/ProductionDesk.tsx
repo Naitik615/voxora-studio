@@ -17,24 +17,70 @@ type Details = {
   planner?:string;plan?:{prompt:string;photo:number;source?:string;keyframe?:string}[];
 };
 const labels:Record<string,string>={submitted:'Needs review',preparing:'Preparing notebooks',production:'In production',staged:'Private draft',review:'Preview sent',awaiting_payment:'Awaiting payment',paid:'Paid'};
+type AdminUser = { id: string; email: string; full_name: string; email_verified: boolean; approved: boolean; tier: string; created_at: string };
+
 export function ProductionDesk(){
+  const [deskTab, setDeskTab] = useState<'requests' | 'users'>('requests');
   const [rows,setRows]=useState<RequestRow[]>([]);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [userBusy, setUserBusy] = useState('');
   const [selected,select]=useState('');
   const [filter,setFilter]=useState('');
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(true);
   async function refresh(){
-    try{setRows(await api<RequestRow[]>('/production'));setError('');}
+    try{
+      const [reqs, usrs] = await Promise.all([
+        api<RequestRow[]>('/production'),
+        api<AdminUser[]>('/production/users').catch(() => [] as AdminUser[]),
+      ]);
+      setRows(reqs);setUsers(usrs);setError('');
+    }
     catch(e){setError(String(e));}
     finally{setLoading(false);}
+  }
+  async function toggleUser(uid: string, approve: boolean) {
+    setUserBusy(uid);setError('');
+    try {
+      await api(`/production/users/${uid}/${approve ? 'approve' : 'revoke'}`, { method: 'POST' });
+      await refresh();
+    } catch (e) { setError(String(e)); }
+    finally { setUserBusy(''); }
   }
   useEffect(()=>{refresh();const timer=setInterval(refresh,10000);return ()=>clearInterval(timer);},[]);
   const visible=rows.filter(r=>[r.name,r.email,r.product,labels[r.state]].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const row=visible.find(r=>r.id===selected)||visible[0];
+  const pendingCount = users.filter(u => !u.approved).length;
   return <div className="production">
-    <div className="prod-line"><div><div className="eyebrow">Engine 4</div><h1>Production desk</h1></div>
-      <button className="secondary" onClick={refresh}>Refresh requests</button></div>
+    <div className="prod-line"><div><div className="eyebrow">Admin Desk</div><h1>Production desk</h1></div>
+      <div className="controls" style={{ margin: 0 }}>
+        <div className="studio-tabs">
+          <button type="button" className={`studio-tab ${deskTab === 'requests' ? 'active' : ''}`} onClick={() => setDeskTab('requests')}>Requests ({rows.length})</button>
+          <button type="button" className={`studio-tab ${deskTab === 'users' ? 'active' : ''}`} onClick={() => setDeskTab('users')}>Users ({pendingCount} pending)</button>
+        </div>
+        <button className="secondary" onClick={refresh}>Refresh</button>
+      </div></div>
     {error&&<p role="alert">{error}</p>}
+    {deskTab === 'users' ? (
+      <div className="card">
+        <h2>User Access Approvals</h2>
+        {!users.length ? <p>No registered users yet.</p> : users.map(u => (
+          <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '12px 0', borderTop: '1px solid var(--border)' }}>
+            <div>
+              <strong>{u.full_name || u.email}</strong> <span className="tier-pill">{u.approved ? 'Approved' : 'Pending'}</span>
+              <div className="hint" style={{ marginTop: 2 }}>{u.email} · Joined {new Date(u.created_at).toLocaleString()}</div>
+            </div>
+            <div>
+              {u.approved ? (
+                <button className="secondary" disabled={userBusy === u.id} onClick={() => toggleUser(u.id, false)}>Revoke Access</button>
+              ) : (
+                <button className="primary" disabled={userBusy === u.id} onClick={() => toggleUser(u.id, true)}>{userBusy === u.id ? 'Approving…' : 'Approve User'}</button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : (
     <div className="prod-grid">
       <aside className="card">
         <h3>Requests · {rows.length}</h3>
@@ -46,6 +92,7 @@ export function ProductionDesk(){
       </aside>
       {row?<OrderDetail key={row.id} row={row} refresh={refresh}/>:<div className="card"><h2>Production queue</h2><p>Submitted projects appear here automatically. Quotes stay with the customer until they confirm.</p></div>}
     </div>
+    )}
   </div>;
 }
 
