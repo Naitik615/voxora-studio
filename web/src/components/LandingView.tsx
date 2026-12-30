@@ -48,17 +48,16 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
     };
   }, []);
 
-  const ringAngle = (scrollY * 0.18).toFixed(1);
-  const gemLift = Math.max(-22, -scrollY * 0.06).toFixed(1);
-  const gemTilt = Math.min(14, scrollY * 0.025).toFixed(1);
+  const activeStage = scrollPct < 22 ? 0 : scrollPct < 55 ? 1 : 2;
+  const sheenX = ((scrollY * 0.25) % 140 - 70).toFixed(1);
 
   return (
     <div className="landing" ref={rootRef}>
       <div className="scroll-progress" style={{ width: `${scrollPct}%` }} aria-hidden="true" />
       <div className="ambient-bg" aria-hidden="true">
-        <div className="ambient-orb orb-1" style={{ transform: `translate3d(${(scrollY * 0.06).toFixed(1)}px, ${(scrollY * 0.12).toFixed(1)}px, 0)` }} />
-        <div className="ambient-orb orb-2" style={{ transform: `translate3d(${(-scrollY * 0.08).toFixed(1)}px, ${(scrollY * 0.05).toFixed(1)}px, 0)` }} />
-        <div className="ambient-orb orb-3" style={{ transform: `translate3d(${(scrollY * 0.04).toFixed(1)}px, ${(-scrollY * 0.09).toFixed(1)}px, 0)` }} />
+        <div className="ambient-orb orb-1" style={{ transform: `translate3d(${(scrollY * 0.04).toFixed(1)}px, ${(scrollY * 0.08).toFixed(1)}px, 0)` }} />
+        <div className="ambient-orb orb-2" style={{ transform: `translate3d(${(-scrollY * 0.05).toFixed(1)}px, ${(scrollY * 0.04).toFixed(1)}px, 0)` }} />
+        <div className="ambient-orb orb-3" style={{ transform: `translate3d(${(scrollY * 0.03).toFixed(1)}px, ${(-scrollY * 0.06).toFixed(1)}px, 0)` }} />
       </div>
 
       <section className="landing-hero">
@@ -85,42 +84,57 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
 
         <div
           className="hero-stage"
-          style={{ transform: `translate3d(0, ${Math.min(28, scrollY * 0.04).toFixed(1)}px, 0)` }}
+          style={{ transform: `translate3d(0, ${Math.min(18, scrollY * 0.025).toFixed(1)}px, 0)` }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'relative', zIndex: 3 }}>
-            <span className="tier-pill" style={{ background: 'rgba(255,255,255,0.12)', color: '#fde68a', borderColor: 'rgba(228,181,132,0.35)' }}>
-              Scroll-Driven 3D Stage
+          <div className="studio-mock-top">
+            <span className="tier-pill" style={{ background: 'rgba(255,255,255,0.1)', color: '#fde68a', borderColor: 'rgba(228,181,132,0.35)' }}>
+              Verified Production Spec
             </span>
-            <span style={{ fontSize: 12, color: '#cbd5e1' }}>1080 × 1920 · 30fps</span>
+            <span>1080 × 1920 · 30fps</span>
           </div>
 
-          <div className="stage-ring" style={{ transform: `translate(-50%, -50%) rotate(${ringAngle}deg)` }} />
-          <div className="stage-ring inner" style={{ transform: `translate(-50%, -50%) rotate(-${ringAngle}deg)` }} />
+          <div className="studio-mock-screen">
+            <div className="mock-reel-frame">
+              <div className="mock-reel-sheen" style={{ transform: `translateX(${sheenX}%)` }} />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#e2e8f0', position: 'relative', zIndex: 2 }}>
+                <span>9:16 REEL</span>
+                <span style={{ color: '#fbbf24' }}>● REC</span>
+              </div>
+              <div style={{ textAlign: 'center', position: 'relative', zIndex: 2 }}>
+                <div style={{ width: 54, height: 54, margin: '0 auto 8px', borderRadius: 999, border: '1.5px solid rgba(228,181,132,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)' }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#fde68a' }}>360°</span>
+                </div>
+                <div style={{ fontSize: 10, color: '#cbd5e1' }}>Real Product Lock</div>
+              </div>
+              <div style={{ fontSize: 10, color: '#fff8eb', background: 'rgba(15,23,42,0.72)', border: '1px solid rgba(228,181,132,0.45)', borderRadius: 8, padding: '5px 7px', textAlign: 'center', position: 'relative', zIndex: 2 }}>
+                Preview Before Pay
+              </div>
+            </div>
 
-          <div className="stage-float-pill" style={{ top: 82, left: 22, transform: `translate3d(0, ${(-scrollY * 0.05).toFixed(1)}px, 0)` }}>
-            ✦ 360° Orbit Lock
-          </div>
-          <div className="stage-float-pill" style={{ bottom: 84, right: 20, transform: `translate3d(0, ${(scrollY * 0.04).toFixed(1)}px, 0)` }}>
-            ▶ 2D + 4K Pipeline
+            <div className="mock-spec-list">
+              <div className="mock-spec-row">
+                <span>Product Source</span>
+                <strong>360° Scan + .GLB</strong>
+              </div>
+              <div className="mock-spec-row">
+                <span>Storyboard</span>
+                <strong>7/7 Brief Locked</strong>
+              </div>
+              <div className="mock-spec-row">
+                <span>2D Anim Preview</span>
+                <strong>Claude Sonnet 5.6</strong>
+              </div>
+              <div className="mock-spec-row">
+                <span>Delivery</span>
+                <strong>Watermark → Clean</strong>
+              </div>
+            </div>
           </div>
 
-          <div className="stage-gem" style={{ transform: `translate3d(0, ${gemLift}px, 0) rotate(${gemTilt}deg)` }}>
-            <svg viewBox="0 0 100 100" width="76" height="76">
-              <defs>
-                <linearGradient id="heroGold" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#fef3c7" />
-                  <stop offset="50%" stopColor="#e5a967" />
-                  <stop offset="100%" stopColor="#b45309" />
-                </linearGradient>
-              </defs>
-              <polygon points="50,10 82,36 50,90 18,36" fill="url(#heroGold)" stroke="#fffbeb" strokeWidth="2" />
-              <polygon points="50,10 66,36 50,62 34,36" fill="#fffbeb" opacity="0.35" />
-            </svg>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#cbd5e1', position: 'relative', zIndex: 3 }}>
-            <span>4 Isolated Engines</span>
-            <span>Watermarked Review → Clean Master</span>
+          <div className="mock-timeline">
+            <div className={`mock-tl-step ${activeStage === 0 ? 'active' : ''}`}>01 · Capture &amp; 3D</div>
+            <div className={`mock-tl-step ${activeStage === 1 ? 'active' : ''}`}>02 · Direct &amp; 2D</div>
+            <div className={`mock-tl-step ${activeStage === 2 ? 'active' : ''}`}>03 · Pay &amp; Export</div>
           </div>
         </div>
       </section>
