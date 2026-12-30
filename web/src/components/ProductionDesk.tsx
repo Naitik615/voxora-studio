@@ -132,13 +132,13 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
     {error&&<p role="alert">{error}</p>}
     {d&&d.state===row.state&&<>
       <h3>{d.product.name}</h3><p>{d.product.description}</p>
-      <div className="prod-images">{d.photos.map((p,i) => <div key={i}><a href={link('photo-'+i)} target="_blank" rel="noreferrer">
-        <img loading="lazy" src={link('photo-'+i)} alt={p.filename}/>{i+1} · {p.angle}</a><br/>{p.original?<a href={link('original-'+i)}>Original ↓</a>:<small>Stored PNG</small>}</div>)}</div>
+      <div className="prod-images">{d.photos.map((p,i) => <div className="prod-photo-card" key={i}><a href={link('photo-'+i)} target="_blank" rel="noreferrer">
+        <img loading="lazy" src={link('photo-'+i)} alt={p.filename}/>{i+1} · {p.angle}</a>{p.original?<a href={link('original-'+i)}>Original ↓</a>:<small className="hint" style={{marginTop:0}}>Stored PNG</small>}</div>)}</div>
       {d.model?<details><summary>Inspect 3D model</summary><ModelViewer productId={row.id} source={link('model.glb')}/><a href={link('model.glb')}>Download GLB</a></details>:<p>No 3D model was submitted.</p>}
       <details><summary>Product profile</summary><pre>{JSON.stringify(d.product.profile,null,2)}</pre></details>
       <h3>Approved storyboard</h3><p>{d.storyboard.summary}</p>
-      {d.storyboard.scenes.map((s,i)=><section key={i} className="prod-scene"><strong>{i+1}. {s.title} · {s.seconds}s</strong><p>{s.visual}</p>{s.camera}
-        {d.plan&&<p><b>{d.plan[i].source || "Photo"} · Reference {d.plan[i].photo+1}</b> · {d.plan[i].prompt}<br/>{d.plan[i].keyframe}</p>}</section>)}
+      {d.storyboard.scenes.map((s,i)=><section key={i} className="prod-scene"><div className="scene-head"><strong>{i+1}. {s.title}</strong><span className="tier-pill">{s.seconds}s</span></div><p style={{marginBottom:6}}>{s.visual}</p><small className="hint" style={{marginTop:0}}>{s.camera}</small>
+        {d.plan&&<div className="prod-plan-note"><b>{d.plan[i].source || "Photo"} · Reference {d.plan[i].photo+1}</b> — {d.plan[i].prompt}{d.plan[i].keyframe&&<small className="hint">{d.plan[i].keyframe}</small>}</div>}</section>)}
       <details><summary>Full storyboard, sound and lighting</summary><pre>{JSON.stringify(d.storyboard,null,2)}</pre></details>
 
       {row.state==='preparing'&&<p>Planning shots, building both notebooks and checking them with Velona. This page refreshes automatically.</p>}
@@ -158,17 +158,18 @@ function OrderDetail({row,refresh}:{row:RequestRow;refresh:()=>Promise<void>}){
         <video controls src={link('preview')+'?v='+encodeURIComponent(row.updated)}/>
         <p><a href={link('master')} target="_blank" rel="noreferrer">Review clean master</a></p>
         <h3>Verify this draft before sending</h3>
-        <label><input type="checkbox" checked={product} onChange={e=>{setProduct(e.target.checked);ask(false);}}/>
-          I checked the shape, colours and branding against {d.model?'the submitted 3D model':'the photos (no 3D model supplied)'}, including every interaction.</label>
-        {d.storyboard.scenes.map((s,i)=><p key={i}><label>
+        <label className="prod-check"><input type="checkbox" checked={product} onChange={e=>{setProduct(e.target.checked);ask(false);}}/>
+          <span>I checked the shape, colours and branding against {d.model?'the submitted 3D model':'the photos (no 3D model supplied)'}, including every interaction.</span></label>
+        {d.storyboard.scenes.map((s,i)=><label className="prod-check" key={i}>
           <input type="checkbox" checked={checked.includes(i+1)} onChange={e=>{
             setChecked(e.target.checked?[...checked,i+1]:checked.filter(n=>n!==i+1));ask(false);
-          }}/> Scene {i+1} matches the approved action, camera, timing and copy · {s.seconds}s
-          <br/>{s.visual} {s.camera}
-        </label></p>)}
+          }}/><span><strong>Scene {i+1} · {s.seconds}s</strong> — matches the approved action, camera, timing and copy.<small className="hint">{s.visual} {s.camera}</small></span>
+        </label>)}
         {confirm&&<p>Publish to {row.email} and send the ready notification?</p>}
-        <button className="primary" disabled={!!busy||!!file||!product||!checked.length||checked.length!==d.storyboard.scenes.length} onClick={()=>confirm?action('send'):ask(true)}>{confirm?'Confirm and notify customer':'Send preview'}</button>
-        {confirm&&<button className="secondary" onClick={()=>ask(false)}>Cancel</button>}
+        <div className="controls">
+          <button className="primary" disabled={!!busy||!!file||!product||!checked.length||checked.length!==d.storyboard.scenes.length} onClick={()=>confirm?action('send'):ask(true)}>{confirm?'Confirm and notify customer':'Send preview'}</button>
+          {confirm&&<button className="secondary" onClick={()=>ask(false)}>Cancel</button>}
+        </div>
       </>}
     </>}
   </article>;

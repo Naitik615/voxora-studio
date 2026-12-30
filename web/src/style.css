@@ -296,6 +296,7 @@ p {
   padding: 22px;
   box-shadow: 0 6px 24px rgba(19, 27, 46, 0.04);
   margin-bottom: 16px;
+  overflow-wrap: break-word;
 }
 
 .auth-wrap {
@@ -347,6 +348,11 @@ textarea {
 }
 
 .primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
   border: 0;
   background: var(--navy);
   color: #fff;
@@ -365,6 +371,11 @@ textarea {
 }
 
 .secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
   border: 1px solid #d6dae6;
   background: #fff;
   color: var(--navy);
@@ -668,6 +679,18 @@ textarea {
 }
 
 @media (max-width: 820px) {
+  header {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  nav button,
+  .account button {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+  main {
+    padding: 22px 14px 72px;
+  }
   .grid,
   .studio-grid,
   .form-2col {
