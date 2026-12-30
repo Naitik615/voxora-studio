@@ -1181,10 +1181,27 @@ textarea {
 }
 
 .landing-hero {
+  min-height: calc(100vh - 108px);
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 44px 0 20px;
+  padding: 24px 0 56px;
+  position: relative;
+}
+
+.scroll-cue {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+  opacity: 0.85;
+  animation: voxFadeUp 0.6s ease 0.3s both;
 }
 
 .landing-hero-copy {

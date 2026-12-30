@@ -21,7 +21,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
             }
           });
         },
-        { threshold: 0.12, rootMargin: '0px 0px -30px 0px' },
+        { threshold: 0.18, rootMargin: '0px 0px -120px 0px' },
       );
       targets.forEach((t) => obs.observe(t));
       return () => obs.disconnect();
@@ -77,6 +77,9 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
             <span>✓ Animated Story Preview</span>
             <span>✓ Preview Before You Pay</span>
           </div>
+        </div>
+        <div className="scroll-cue" style={{ opacity: Math.max(0, 0.85 - scrollY / 140) }} aria-hidden="true">
+          Scroll to explore ↓
         </div>
       </section>
 
