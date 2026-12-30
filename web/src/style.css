@@ -2,6 +2,7 @@
   --navy: #131b2e;
   --navy-hover: #1d2842;
   --gold: #c88a55;
+  --gold-light: #e4b584;
   --gold-soft: #f9f1e9;
   --bg: #f6f6f9;
   --surface: #ffffff;
@@ -12,7 +13,29 @@
   --danger: #dc2626;
   font: 15px/1.55 'Inter', ui-sans-serif, system-ui, sans-serif;
   color: var(--text);
-  background: var(--bg);
+  background: radial-gradient(circle at 12% -8%, rgba(200, 138, 85, 0.09), transparent 38%),
+    radial-gradient(circle at 92% 4%, rgba(19, 27, 46, 0.06), transparent 34%),
+    var(--bg);
+}
+
+@keyframes voxFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes voxPulseGlow {
+  0%, 100% {
+    box-shadow: 0 16px 36px rgba(19, 27, 46, 0.14);
+  }
+  50% {
+    box-shadow: 0 20px 44px rgba(200, 138, 85, 0.18);
+  }
 }
 
 * {
@@ -34,7 +57,11 @@ select {
 
 button {
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 h1, h2, h3 {
@@ -163,7 +190,7 @@ p {
 }
 
 .hero-banner {
-  background: linear-gradient(135deg, #131b2e 0%, #1e2a45 70%, #2b3349 100%);
+  background: linear-gradient(135deg, #111829 0%, #1d2844 54%, #2f2438 100%);
   color: #fff;
   border-radius: 20px;
   padding: 32px;
@@ -173,7 +200,8 @@ p {
   align-items: center;
   gap: 24px;
   flex-wrap: wrap;
-  box-shadow: 0 16px 36px rgba(19, 27, 46, 0.14);
+  border: 1px solid rgba(228, 181, 132, 0.22);
+  animation: voxFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) both, voxPulseGlow 6s ease-in-out infinite;
 }
 
 .hero-banner h1 {
@@ -195,15 +223,18 @@ p {
 
 .btn-gold {
   border: 0;
-  background: var(--gold);
+  background: linear-gradient(135deg, #d79963 0%, #b87943 100%);
   color: #fff;
   padding: 11px 18px;
   border-radius: 10px;
   font-weight: 700;
+  box-shadow: 0 6px 18px rgba(200, 138, 85, 0.28);
 }
 
 .btn-gold:hover {
-  background: #b57946;
+  background: linear-gradient(135deg, #dfa572 0%, #c1824b 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(200, 138, 85, 0.36);
 }
 
 .btn-glass {
@@ -227,11 +258,20 @@ p {
 }
 
 .stat-card {
-  background: var(--surface);
+  background: linear-gradient(180deg, #ffffff 0%, #fbfbfe 100%);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 20px;
   box-shadow: 0 4px 16px rgba(19, 27, 46, 0.03);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+  animation: voxFadeUp 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stat-card:hover,
+.step-card:hover {
+  transform: translateY(-2px);
+  border-color: #d6c2ae;
+  box-shadow: 0 12px 26px rgba(19, 27, 46, 0.07);
 }
 
 .stat-value {
@@ -250,10 +290,12 @@ p {
 }
 
 .step-card {
-  background: var(--surface);
+  background: linear-gradient(180deg, #ffffff 0%, #fbfbfe 100%);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 20px;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+  animation: voxFadeUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .step-num {
@@ -290,13 +332,14 @@ p {
 }
 
 .card {
-  background: var(--surface);
+  background: linear-gradient(180deg, #ffffff 0%, #fcfcfe 100%);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 22px;
   box-shadow: 0 6px 24px rgba(19, 27, 46, 0.04);
   margin-bottom: 16px;
   overflow-wrap: break-word;
+  animation: voxFadeUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .auth-wrap {
@@ -354,15 +397,18 @@ textarea {
   gap: 6px;
   text-decoration: none;
   border: 0;
-  background: var(--navy);
+  background: linear-gradient(135deg, #131b2e 0%, #233050 100%);
   color: #fff;
   padding: 10px 16px;
   border-radius: 10px;
   font-weight: 650;
+  box-shadow: 0 4px 14px rgba(19, 27, 46, 0.16);
 }
 
-.primary:hover {
-  background: var(--navy-hover);
+.primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #1c2740 0%, #2c3c63 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(19, 27, 46, 0.22);
 }
 
 .primary:disabled {
@@ -563,8 +609,8 @@ textarea {
 }
 
 .bill-box {
-  background: var(--gold-soft);
-  border: 1px solid #ead5c0;
+  background: linear-gradient(135deg, #fbf4ec 0%, #f5e6d6 100%);
+  border: 1px solid #e6cdb5;
   border-radius: 12px;
   padding: 14px;
   margin: 14px 0;
@@ -600,12 +646,14 @@ textarea {
   bottom: 22px;
   right: 22px;
   padding: 13px 17px;
-  background: var(--navy);
+  background: linear-gradient(135deg, #131b2e 0%, #222d4a 100%);
   color: #fff;
-  border-radius: 10px;
+  border: 1px solid rgba(228, 181, 132, 0.3);
+  border-radius: 12px;
   max-width: 380px;
   z-index: 50;
-  box-shadow: 0 10px 28px rgba(19, 27, 46, 0.25);
+  box-shadow: 0 12px 30px rgba(19, 27, 46, 0.28);
+  animation: voxFadeUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .capture-shell {
@@ -827,3 +875,11 @@ textarea {
 .quality-options small{display:block;color:var(--muted);margin-top:3px}
 .quality-options input,.generation-consent input{flex:none;width:18px;height:18px;accent-color:var(--navy);margin:0}
 .generation-consent{padding:10px 0;align-items:flex-start;line-height:1.5}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
