@@ -423,7 +423,8 @@ async def plan_capture_session(token: str, file: UploadFile = File()):
             """SELECT cs.product_id, cs.user_id, p.name, p.description
                FROM voxora_v2.capture_sessions cs
                JOIN voxora_v2.products p ON p.id=cs.product_id
-               WHERE cs.token=%s AND cs.expires_at>now()""",
+               JOIN voxora_v2.users u ON u.id=cs.user_id
+               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active' AND u.approved=true""",
             (token,),
         ).fetchone()
     if not row:
@@ -450,7 +451,8 @@ async def upload_capture_photo(
             """SELECT cs.product_id, cs.user_id, p.name, p.description
                FROM voxora_v2.capture_sessions cs
                JOIN voxora_v2.products p ON p.id=cs.product_id
-               WHERE cs.token=%s AND cs.expires_at>now()""",
+               JOIN voxora_v2.users u ON u.id=cs.user_id
+               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active' AND u.approved=true""",
             (token,),
         ).fetchone()
         if not row:
@@ -602,8 +604,8 @@ def get_product_profile(pid: UUID, uid: UUID = Depends(current_user)):
 
 
 @router.post("/products/{pid}/model")
-def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
-    from gateway.core.remote_engines import run_build_3d
+def build_product_model(pid: UUID, uid: UUID = Depends(current_user), mode: Literal["scan", "isolated"] = "scan"):
+    from gateway.core.remote_engines import run_build_3d, run_isolated_3d
 
     with db() as c:
         prod = _require_product(c, pid, uid)
@@ -612,7 +614,9 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
                FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at""",
             (pid,),
         ).fetchall()
-    if not 12 <= len(rows) <= 80:
+    if mode == "isolated" and not 1 <= len(rows) <= 12:
+        raise HTTPException(409, "Use 1–12 photos of one piece or matching pair.")
+    if mode == "scan" and not 12 <= len(rows) <= 80:
         raise HTTPException(409, "Use 12–80 overlapping photos for a product scan.")
 
     views = [
@@ -628,7 +632,10 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     def _run(_job_id: UUID, _payload: dict) -> dict:
         model_key = f"{uid}/products/{pid}/models/{_job_id}.glb"
         out_path = storage.get_path(model_key)
-        info = run_build_3d(views, out_path, product_name=prod[1], product_description=prod[2])
+        if mode == "isolated":
+            info = run_isolated_3d(views, out_path)
+        else:
+            info = run_build_3d(views, out_path, product_name=prod[1], product_description=prod[2])
         from psycopg.types.json import Jsonb
 
         with db() as conn:
@@ -636,6 +643,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
                 "SELECT angle, azimuth_deg, elevation_deg, storage_key, mask_key, mask_approved FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at", (pid,)
             ).fetchall()
             if current != rows:
+                out_path.unlink(missing_ok=True)
                 raise ValueError("Photos or masks changed during reconstruction. Build again using the reviewed scan.")
             conn.execute(
                 """INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
@@ -648,7 +656,7 @@ def build_product_model(pid: UUID, uid: UUID = Depends(current_user)):
             conn.execute("UPDATE voxora_v2.products SET status='model_ready', confirmed=false WHERE id=%s", (pid,))
         return info
 
-    job_id = jobs.enqueue("model_3d", pid, uid, {"view_count": len(views)}, _run)
+    job_id = jobs.enqueue("model_3d", pid, uid, {"view_count": len(views), "mode": mode}, _run)
     return {"job_id": str(job_id), "state": "queued"}
 
 

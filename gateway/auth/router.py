@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from uuid import UUID, uuid4
 
 import psycopg
@@ -16,6 +18,21 @@ from gateway.core.db import db
 from gateway.core.mailer import build_branded_email, send_email
 
 router = APIRouter(prefix="/api", tags=["auth"])
+_AUTH_BUCKETS: dict[str, list[float]] = defaultdict(list)
+_AUTH_LOCK = Lock()
+
+
+def _rate_limit(key: str, limit: int, window_sec: int = 300) -> None:
+    import time
+
+    now = time.monotonic()
+    with _AUTH_LOCK:
+        hits = [t for t in _AUTH_BUCKETS[key] if now - t < window_sec]
+        if len(hits) >= limit:
+            _AUTH_BUCKETS[key] = hits
+            raise HTTPException(429, "Too many attempts. Please wait a few minutes and try again.")
+        hits.append(now)
+        _AUTH_BUCKETS[key] = hits
 
 
 def _device_secret() -> bytes:
@@ -221,6 +238,7 @@ def register(
     voxora_device: str | None = Cookie(None),
 ):
     ip_addr = request.client.host if request.client else ""
+    _rate_limit(f"login:{ip_addr}:{body.email}", limit=10, window_sec=300)
     device_id = _verify_device(voxora_device) or secrets.token_hex(16)
     canon = canonicalize_email(body.email)
     full_name = body.full_name.strip()[:120] or body.email.split("@")[0]
@@ -341,8 +359,10 @@ def verify_email(
 
 
 @router.post("/auth/resend-code")
-def resend_code(body: ResendOtpIn):
+def resend_code(body: ResendOtpIn, request: Request):
     email = body.email.strip().lower()
+    ip_addr = request.client.host if request.client else ""
+    _rate_limit(f"resend:{ip_addr}:{email}", limit=5, window_sec=300)
     with db() as c:
         pend = c.execute("SELECT full_name FROM voxora_v2.pending_signups WHERE email=%s", (email,)).fetchone()
         if pend:
@@ -365,6 +385,7 @@ def login(
     voxora_device: str | None = Cookie(None),
 ):
     ip_addr = request.client.host if request.client else ""
+    _rate_limit(f"login:{ip_addr}:{body.email}", limit=10, window_sec=300)
     device_id = _verify_device(voxora_device) or secrets.token_hex(16)
     with db() as c:
         row = c.execute(
@@ -416,7 +437,10 @@ def logout(response: Response, voxora_session: str | None = Cookie(None)):
                 "DELETE FROM voxora_v2.sessions WHERE token_hash=%s",
                 (hashlib.sha256(token.encode()).hexdigest(),),
             )
-    response.delete_cookie("voxora_session")
+    cross_site = setting("VOXORA_PUBLIC_URL", "").startswith("https://")
+    secure = (not test_mode()) or cross_site
+    samesite = "none" if cross_site else "lax"
+    response.delete_cookie("voxora_session", httponly=True, samesite=samesite, secure=secure)
     return {"ok": True}
 
 
