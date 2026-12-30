@@ -1031,6 +1031,78 @@ textarea {
   }
 }
 
+.landing-hero-copy {
+  animation: voxFadeUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.landing-showcase {
+  background: linear-gradient(160deg, #ffffff 0%, #f9f6f1 100%);
+  border: 1px solid #e6d7c7;
+  box-shadow: 0 20px 44px rgba(19, 27, 46, 0.08);
+  animation: voxFadeUp 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pipeline-item {
+  transition: transform 0.2s ease;
+}
+
+.pipeline-item:hover {
+  transform: translateX(4px);
+}
+
+.features-grid .card {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.features-grid .card:hover {
+  transform: translateY(-3px);
+  border-color: #d6c2ae;
+  box-shadow: 0 14px 28px rgba(19, 27, 46, 0.08);
+}
+
+.policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.policy-card {
+  background: linear-gradient(180deg, #ffffff 0%, #fafbfe 100%);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+  transition: transform 0.22s ease, border-color 0.22s ease;
+}
+
+.policy-card:hover {
+  transform: translateY(-2px);
+  border-color: #d6c2ae;
+}
+
+.landing-cta {
+  background: linear-gradient(135deg, #131b2e 0%, #242238 100%);
+  color: #fff;
+  border-radius: 20px;
+  padding: 32px;
+  border: 1px solid rgba(228, 181, 132, 0.25);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.landing-cta h2 {
+  color: #fff;
+  margin: 6px 0 6px;
+}
+
+.landing-cta p {
+  color: #cbd2e1;
+  margin: 0;
+  max-width: 520px;
+}
+
 @media (max-width: 900px) {
   .landing-hero {
     grid-template-columns: 1fr;
