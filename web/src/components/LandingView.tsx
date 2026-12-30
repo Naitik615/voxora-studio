@@ -1,7 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const [scrollY, setScrollY] = useState(0);
+  const [scrollPct, setScrollPct] = useState(0);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -9,39 +11,64 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
     const targets = Array.from(el.querySelectorAll('.reveal'));
     if (!('IntersectionObserver' in window)) {
       targets.forEach((t) => t.classList.add('in-view'));
-      return;
+    } else {
+      const obs = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('in-view');
+              obs.unobserve(entry.target);
+            }
+          });
+        },
+        { threshold: 0.12, rootMargin: '0px 0px -30px 0px' },
+      );
+      targets.forEach((t) => obs.observe(t));
+      return () => obs.disconnect();
     }
-    const obs = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('in-view');
-            obs.unobserve(entry.target);
-          }
-        });
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -30px 0px' },
-    );
-    targets.forEach((t) => obs.observe(t));
-    return () => obs.disconnect();
   }, []);
+
+  useEffect(() => {
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const y = window.scrollY || 0;
+        const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        setScrollY(y);
+        setScrollPct(Math.min(100, Math.max(0, (y / max) * 100)));
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  const ringAngle = (scrollY * 0.18).toFixed(1);
+  const gemLift = Math.max(-22, -scrollY * 0.06).toFixed(1);
+  const gemTilt = Math.min(14, scrollY * 0.025).toFixed(1);
 
   return (
     <div className="landing" ref={rootRef}>
+      <div className="scroll-progress" style={{ width: `${scrollPct}%` }} aria-hidden="true" />
       <div className="ambient-bg" aria-hidden="true">
-        <div className="ambient-orb orb-1" />
-        <div className="ambient-orb orb-2" />
-        <div className="ambient-orb orb-3" />
+        <div className="ambient-orb orb-1" style={{ transform: `translate3d(${(scrollY * 0.06).toFixed(1)}px, ${(scrollY * 0.12).toFixed(1)}px, 0)` }} />
+        <div className="ambient-orb orb-2" style={{ transform: `translate3d(${(-scrollY * 0.08).toFixed(1)}px, ${(scrollY * 0.05).toFixed(1)}px, 0)` }} />
+        <div className="ambient-orb orb-3" style={{ transform: `translate3d(${(scrollY * 0.04).toFixed(1)}px, ${(-scrollY * 0.09).toFixed(1)}px, 0)` }} />
       </div>
+
       <section className="landing-hero">
         <div className="landing-hero-copy">
           <span className="eyebrow">Truth-Grounded AI Commercial Studio</span>
           <h1>Turn real product scans into studio-grade ad videos.</h1>
           <p>
-            Most AI video tools distort labels and invent fake details. Voxora locks your product&apos;s real 360° photos,
-            3D geometry, and verified specs before directing a single frame.
+            Lock your product&apos;s real 360° photos, 3D geometry, and verified specs before directing a single frame — zero distorted labels.
           </p>
-          <div className="hero-actions" style={{ marginTop: 22 }}>
+          <div className="hero-actions" style={{ marginTop: 26 }}>
             <button className="btn-gold" onClick={() => onStart(true)}>
               Start Creating Free →
             </button>
@@ -50,71 +77,79 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
             </button>
           </div>
           <div className="trust-row">
-            <span>✓ 360° Phone Orbit Capture</span>
-            <span>✓ 2D Animated Storyboard</span>
+            <span>✓ 360° Phone Capture</span>
+            <span>✓ 2D Claude Storyboard</span>
             <span>✓ Preview Before You Pay</span>
           </div>
         </div>
 
-        <div className="landing-showcase card">
-          <div className="showcase-head">
-            <span className="tier-pill">Live Production Pipeline</span>
-            <span className="hint" style={{ margin: 0 }}>4 Isolated Engines</span>
+        <div
+          className="hero-stage"
+          style={{ transform: `translate3d(0, ${Math.min(28, scrollY * 0.04).toFixed(1)}px, 0)` }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'relative', zIndex: 3 }}>
+            <span className="tier-pill" style={{ background: 'rgba(255,255,255,0.12)', color: '#fde68a', borderColor: 'rgba(228,181,132,0.35)' }}>
+              Scroll-Driven 3D Stage
+            </span>
+            <span style={{ fontSize: 12, color: '#cbd5e1' }}>1080 × 1920 · 30fps</span>
           </div>
-          <div className="pipeline-list">
-            <div className="pipeline-item">
-              <div className="step-num">1</div>
-              <div>
-                <strong>Guided 360° Phone Scan &amp; 3D Model</strong>
-                <p>QR handoff opens a live camera HUD with dynamic arrows, blur checks, and rotatable .glb 3D preview.</p>
-              </div>
-            </div>
-            <div className="pipeline-item">
-              <div className="step-num">2</div>
-              <div>
-                <strong>Creative Director &amp; 7-Point Brief</strong>
-                <p>Chat naturally until all 7 creative decisions reach 100% clarity with your exact shot &amp; audio rules.</p>
-              </div>
-            </div>
-            <div className="pipeline-item">
-              <div className="step-num">3</div>
-              <div>
-                <strong>2D Animated Storyboard Preview</strong>
-                <p>Watch an interactive 9:16 2D animated preview with voiceover &amp; SFX cues before locking your quote.</p>
-              </div>
-            </div>
-            <div className="pipeline-item">
-              <div className="step-num">4</div>
-              <div>
-                <strong>Watermarked Review → Clean 1080p Export</strong>
-                <p>Inspect your rendered ad first. Pay securely via Razorpay only when you approve the preview.</p>
-              </div>
-            </div>
+
+          <div className="stage-ring" style={{ transform: `translate(-50%, -50%) rotate(${ringAngle}deg)` }} />
+          <div className="stage-ring inner" style={{ transform: `translate(-50%, -50%) rotate(-${ringAngle}deg)` }} />
+
+          <div className="stage-float-pill" style={{ top: 82, left: 22, transform: `translate3d(0, ${(-scrollY * 0.05).toFixed(1)}px, 0)` }}>
+            ✦ 360° Orbit Lock
+          </div>
+          <div className="stage-float-pill" style={{ bottom: 84, right: 20, transform: `translate3d(0, ${(scrollY * 0.04).toFixed(1)}px, 0)` }}>
+            ▶ 2D + 4K Pipeline
+          </div>
+
+          <div className="stage-gem" style={{ transform: `translate3d(0, ${gemLift}px, 0) rotate(${gemTilt}deg)` }}>
+            <svg viewBox="0 0 100 100" width="76" height="76">
+              <defs>
+                <linearGradient id="heroGold" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor="#fef3c7" />
+                  <stop offset="50%" stopColor="#e5a967" />
+                  <stop offset="100%" stopColor="#b45309" />
+                </linearGradient>
+              </defs>
+              <polygon points="50,10 82,36 50,90 18,36" fill="url(#heroGold)" stroke="#fffbeb" strokeWidth="2" />
+              <polygon points="50,10 66,36 50,62 34,36" fill="#fffbeb" opacity="0.35" />
+            </svg>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#cbd5e1', position: 'relative', zIndex: 3 }}>
+            <span>4 Isolated Engines</span>
+            <span>Watermarked Review → Clean Master</span>
           </div>
         </div>
       </section>
 
-      <section id="features" className="landing-section reveal">
+      <section className="landing-section reveal">
         <div className="section-head">
-          <span className="eyebrow">Built for Accuracy</span>
-          <h2>Everything a brand needs from scan to final cut</h2>
+          <span className="eyebrow">How It Works</span>
+          <h2>Four focused steps from scan to final ad</h2>
         </div>
         <div className="features-grid">
           <div className="card">
-            <h3>Level 2 Live Camera HUD</h3>
-            <p>No studio rig required. Scan a QR code on your phone and follow dynamic 360° arrows that auto-snap sharp frames.</p>
+            <div className="card-icon">1</div>
+            <h3>360° Phone Scan &amp; 3D</h3>
+            <p style={{ margin: 0 }}>Scan a QR code, capture sharp orbit photos, and inspect a rotatable `.glb` 3D preview.</p>
           </div>
           <div className="card">
-            <h3>AI 3D Tweaks &amp; Confirmation</h3>
-            <p>Inspect your 3D product in Three.js, verify shape and label text, and lock it before scripting.</p>
+            <div className="card-icon">2</div>
+            <h3>7-Point Director Chat</h3>
+            <p style={{ margin: 0 }}>Refine duration, theme, shots, and audio rules naturally until your brief hits 100%.</p>
           </div>
           <div className="card">
-            <h3>Dynamic Per-Second Billing</h3>
-            <p>Compare Standard, High, and Cinema production quotes live as you adjust duration and scene count.</p>
+            <div className="card-icon">3</div>
+            <h3>2D Animated Preview</h3>
+            <p style={{ margin: 0 }}>Watch a live 9:16 Claude 2D storyboard with voiceover and SFX before locking your quote.</p>
           </div>
           <div className="card">
-            <h3>Protected Preview Delivery</h3>
-            <p>Every render delivers a traceable watermarked preview first. Clean unwatermarked 1080 × 1920 exports unlock after payment.</p>
+            <div className="card-icon">4</div>
+            <h3>Preview → Clean Export</h3>
+            <p style={{ margin: 0 }}>Inspect the watermarked render first, then unlock the clean 1080p master via Razorpay.</p>
           </div>
         </div>
       </section>
@@ -122,23 +157,23 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
       <section id="formats" className="landing-section reveal">
         <div className="section-head">
           <span className="eyebrow">Ad Formats &amp; Quality Tiers</span>
-          <h2>Ready for every commercial channel</h2>
+          <h2>Built for every commercial channel</h2>
         </div>
         <div className="stats-grid">
           <div className="stat-card">
             <span className="eyebrow">Social &amp; Reels · Standard</span>
             <h3>15s Vertical Hook</h3>
-            <p style={{ margin: 0 }}>Fast-paced product reveals, dynamic camera orbits, and bold on-screen callouts (1080 × 1920 @ 30fps).</p>
+            <p style={{ margin: 0 }}>Fast-paced reveals, smooth camera orbits, and bold on-screen callouts.</p>
           </div>
           <div className="stat-card">
             <span className="eyebrow">E-Commerce PDP · High</span>
             <h3>30s Studio Showcase</h3>
-            <p style={{ margin: 0 }}>Clean 360° detail shots highlighting materials, packaging labels, and finishes with studio audio.</p>
+            <p style={{ margin: 0 }}>360° macro shots highlighting materials, packaging labels, and finishes.</p>
           </div>
           <div className="stat-card">
             <span className="eyebrow">Brand Launch · Cinema</span>
             <h3>20s Luxury Hero</h3>
-            <p style={{ margin: 0 }}>Cinematic mood lighting, slow macro sweeps, expressive character scenes, and brand storytelling.</p>
+            <p style={{ margin: 0 }}>Warm studio lighting, expressive character scenes, and bespoke brand storytelling.</p>
           </div>
         </div>
       </section>
@@ -146,26 +181,20 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
       <section id="regulations" className="landing-section reveal">
         <div className="section-head">
           <span className="eyebrow">Usage, Privacy &amp; Safeguards</span>
-          <h2>Transparent terms built for commercial trust</h2>
+          <h2>Commercial trust by design</h2>
         </div>
         <div className="policy-grid">
           <div className="policy-card">
             <h3>Truthful Product Claims</h3>
-            <p style={{ margin: 0 }}>
-              Shopkeepers confirm all product names, pricing, material purity, and offer text. Voxora never invents unverified specs from a photo.
-            </p>
+            <p style={{ margin: 0 }}>Owners confirm all names, prices, and purity claims — AI never invents unverified specs.</p>
           </div>
           <div className="policy-card">
             <h3>Traceable Preview Watermarks</h3>
-            <p style={{ margin: 0 }}>
-              Unpaid review videos carry a diagonal security watermark with account ID, email, and timestamp until payment is verified.
-            </p>
+            <p style={{ margin: 0 }}>Unpaid previews carry a diagonal ID, email, and timestamp watermark until payment clears.</p>
           </div>
           <div className="policy-card">
             <h3>Private Asset Isolation</h3>
-            <p style={{ margin: 0 }}>
-              Product photos, 3D `.glb` meshes, storyboards, and clean master exports stay isolated to your verified account and quote revision.
-            </p>
+            <p style={{ margin: 0 }}>Photos, 3D `.glb` files, and clean masters remain private to your verified account.</p>
           </div>
         </div>
       </section>
@@ -174,7 +203,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
         <div>
           <span className="eyebrow">Ready to Launch</span>
           <h2>Create your first product reel in minutes.</h2>
-          <p>Start with your phone camera, preview your storyboard in 2D, and pay only when you approve the final commercial.</p>
+          <p>Start with your phone camera, preview your storyboard in 2D, and pay only when you approve the final video.</p>
         </div>
         <div className="hero-actions">
           <button className="btn-gold" onClick={() => onStart(true)}>
