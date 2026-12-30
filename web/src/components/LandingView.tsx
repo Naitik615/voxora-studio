@@ -1,8 +1,38 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => void }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const targets = Array.from(el.querySelectorAll('.reveal'));
+    if (!('IntersectionObserver' in window)) {
+      targets.forEach((t) => t.classList.add('in-view'));
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('in-view');
+            obs.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -30px 0px' },
+    );
+    targets.forEach((t) => obs.observe(t));
+    return () => obs.disconnect();
+  }, []);
+
   return (
-    <div className="landing">
+    <div className="landing" ref={rootRef}>
+      <div className="ambient-bg" aria-hidden="true">
+        <div className="ambient-orb orb-1" />
+        <div className="ambient-orb orb-2" />
+        <div className="ambient-orb orb-3" />
+      </div>
       <section className="landing-hero">
         <div className="landing-hero-copy">
           <span className="eyebrow">Truth-Grounded AI Commercial Studio</span>
@@ -64,7 +94,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
         </div>
       </section>
 
-      <section id="features" className="landing-section">
+      <section id="features" className="landing-section reveal">
         <div className="section-head">
           <span className="eyebrow">Built for Accuracy</span>
           <h2>Everything a brand needs from scan to final cut</h2>
@@ -89,7 +119,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
         </div>
       </section>
 
-      <section id="formats" className="landing-section">
+      <section id="formats" className="landing-section reveal">
         <div className="section-head">
           <span className="eyebrow">Ad Formats &amp; Quality Tiers</span>
           <h2>Ready for every commercial channel</h2>
@@ -113,7 +143,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
         </div>
       </section>
 
-      <section id="regulations" className="landing-section">
+      <section id="regulations" className="landing-section reveal">
         <div className="section-head">
           <span className="eyebrow">Usage, Privacy &amp; Safeguards</span>
           <h2>Transparent terms built for commercial trust</h2>
@@ -140,7 +170,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
         </div>
       </section>
 
-      <section className="landing-cta">
+      <section className="landing-cta reveal">
         <div>
           <span className="eyebrow">Ready to Launch</span>
           <h2>Create your first product reel in minutes.</h2>
