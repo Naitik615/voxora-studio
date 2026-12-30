@@ -28,7 +28,7 @@ function ProductCard({
   const [modelVersion, setModelVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
-  const [modelDetails, setModelDetails] = useState<{ method?: string; estimated_dimensions?: string[]; limitations?: string[]; specification?: ProceduralParameters }>({});
+  const [modelDetails, setModelDetails] = useState<{ method?: string; sandbox?: boolean; front_overlap?: number; usage?: { estimate_inr?: number | null }; estimated_dimensions?: string[]; limitations?: string[]; specification?: ProceduralParameters }>({});
   const [acceptsApproximation, setAcceptsApproximation] = useState(false);
 
   async function loadDetails() {
@@ -133,11 +133,11 @@ function ProductCard({
     }
   }
 
-  async function buildModel() {
+  async function buildModel(mode: 'scan' | 'isolated') {
     setBusy(true);
     setMsg('');
     try {
-      const res = await api<JobStatus>(`/products/${product.id}/model`, { method: 'POST' });
+      const res = await api<JobStatus>(`/products/${product.id}/model?mode=${mode}`, { method: 'POST' });
       setModelJob(res);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Model build failed');
@@ -253,6 +253,16 @@ function ProductCard({
         </div>
       )}
 
+      <div className="profile">
+        <strong>Build a 3D draft from photos</strong>
+        <p>Use 1–12 photos of the same piece or matching pair. Include a clear front view and a side view if possible.</p>
+        <p>Velona receives resized photos and draft views for up to four paid calls. The Mac runs temporary geometry code in isolation. A successful build replaces the current preview.</p>
+        <button className="primary" disabled={busy || !photos.length || photos.length > 12 || ['queued', 'running'].includes(modelJob.state)} onClick={() => buildModel('isolated')}>
+          {['queued','running'].includes(modelJob.state) ? 'Building model…' : 'Build with Gemini Pro'}
+        </button>
+      </div>
+      <details>
+      <summary>Guided model builder</summary>
       <ProductBuilder
         productId={product.id}
         productName={product.name}
@@ -264,6 +274,7 @@ function ProductCard({
         }}
       />
 
+      </details>
       <details style={{ marginTop: 12 }}>
         <summary style={{ cursor: 'pointer', fontSize: 13, color: '#475569', fontWeight: 600 }}>
           Advanced: Multi-Photo RealityKit Scan &amp; Template Form
@@ -277,7 +288,7 @@ function ProductCard({
         <button className="secondary" disabled={busy || photos.length === 0} onClick={analyze}>
           Analyze with AI
         </button>
-        <button className="primary" disabled={busy || photos.length < 12 || photos.length > 80 || ['queued', 'running'].includes(modelJob.state)} onClick={buildModel}>
+        <button className="primary" disabled={busy || photos.length < 12 || photos.length > 80 || ['queued', 'running'].includes(modelJob.state)} onClick={() => buildModel('scan')}>
           {['queued', 'running'].includes(modelJob.state) ? 'Auto-masking & Building 3D…' : 'Build 3D Model'}
         </button>
       </div>
@@ -308,10 +319,12 @@ function ProductCard({
       {(modelJob.state === 'done' || product.status === 'model_ready' || product.confirmed) && (
         <div>
           {modelDetails.method === 'procedural' && <div className="profile">
-            <strong>Assisted procedural model — not a scan</strong>
+            <strong>{modelDetails.sandbox ? 'Photo-based procedural draft' : 'Assisted procedural model'}</strong>
+            {modelDetails.front_overlap != null && <p>Front outline overlap {Math.round(100 * modelDetails.front_overlap)}%</p>}
+            {modelDetails.usage?.estimate_inr != null && <p>Estimated AI cost ₹{modelDetails.usage.estimate_inr.toFixed(2)}</p>}
             <p>Estimated dimensions: {modelDetails.estimated_dimensions?.join(', ') || 'None; dimensions are user-reported measurements.'}</p>
             {modelDetails.limitations?.map(text => <p key={text}>{text}</p>)}
-            <details><summary>Saved model parameters</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(modelDetails.specification, null, 2)}</pre></details>
+            {modelDetails.specification && <details><summary>Saved model parameters</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(modelDetails.specification, null, 2)}</pre></details>}
             <label><input type="checkbox" checked={acceptsApproximation} onChange={e => setAcceptsApproximation(e.target.checked)} /> I compared this model with my photos and accept the stated approximations.</label>
           </div>}
           <div className="controls">
@@ -349,6 +362,7 @@ export function ProductsView({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showNew, setShowNew] = useState(false);
 
   async function create() {
     if (!name.trim()) return;
@@ -357,6 +371,7 @@ export function ProductsView({
       await api('/products', jsonReq({ name, description }));
       setName('');
       setDescription('');
+      setShowNew(false);
       await onRefresh();
     } finally {
       setBusy(false);
@@ -364,33 +379,53 @@ export function ProductsView({
   }
 
   return (
-    <div className="grid">
-      <section className="card">
-        <h2>New Product</h2>
-        <label>
-          Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Amber Botanical Shampoo" />
-        </label>
-        <label>
-          Product Details
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Shape, materials, label text, and details that must stay accurate"
-          />
-        </label>
-        <button className="primary" disabled={busy || !name.trim()} onClick={create}>
-          Save Product
-        </button>
-      </section>
-      <section>
+    <section>
+      <div className="section-bar">
         <h2>Saved Products</h2>
-        {products.length ? (
-          products.map((p) => <ProductCard key={p.id} product={p} onRefresh={onRefresh} onOpenCapture={onOpenCapture} />)
-        ) : (
-          <p>No products yet.</p>
-        )}
-      </section>
-    </div>
+        <button className="primary" onClick={() => setShowNew(true)}>
+          + New Product
+        </button>
+      </div>
+      {products.length ? (
+        products.map((p) => <ProductCard key={p.id} product={p} onRefresh={onRefresh} onOpenCapture={onOpenCapture} />)
+      ) : (
+        <div className="card">
+          <p style={{ margin: 0 }}>No products yet. Click <strong>+ New Product</strong> to add your first item.</p>
+        </div>
+      )}
+
+      {showNew && (
+        <div className="sheet-backdrop" onClick={() => setShowNew(false)}>
+          <div className="sheet-card" role="dialog" aria-modal="true" aria-label="New Product" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-head">
+              <h2>New Product</h2>
+              <button type="button" className="text-btn" onClick={() => setShowNew(false)} aria-label="Close">
+                ✕
+              </button>
+            </div>
+            <label>
+              Name
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Amber Botanical Shampoo" />
+            </label>
+            <label>
+              Product Details
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Shape, materials, label text, and details that must stay accurate"
+              />
+            </label>
+            <div className="controls" style={{ justifyContent: 'flex-end', marginBottom: 0 }}>
+              <button type="button" className="secondary" onClick={() => setShowNew(false)}>
+                Cancel
+              </button>
+              <button className="primary" disabled={busy || !name.trim()} onClick={create}>
+                {busy ? 'Saving…' : 'Save Product'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

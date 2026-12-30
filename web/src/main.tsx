@@ -28,6 +28,7 @@ function App() {
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [projName, setProjName] = useState('');
   const [projProd, setProjProd] = useState('');
+  const [showNewProj, setShowNewProj] = useState(false);
 
   async function refresh() {
     const [p, j, h] = await Promise.all([
@@ -242,75 +243,97 @@ function App() {
         ) : tab === 'products' ? (
           <ProductsView products={products} onRefresh={refresh} onOpenCapture={(tok) => setCaptureToken(tok)} />
         ) : tab === 'projects' ? (
-          <div className="grid">
-            <section className="card">
-              <h2>New Project</h2>
-              <label>
-                Project Name
-                <input value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="e.g. Launch Reel" />
-              </label>
-              <label>
-                Import Product (optional)
-                <select value={projProd} onChange={(e) => setProjProd(e.target.value)}>
-                  <option value="">Choose later</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className="primary"
-                disabled={!projName.trim()}
-                onClick={async () => {
-                  await api('/projects', jsonReq({ name: projName, product_id: projProd || null }));
-                  setProjName('');
-                  await refresh();
-                }}
-              >
-                Create Project
-              </button>
-            </section>
-            <section>
+          <section>
+            <div className="section-bar">
               <h2>Your Projects</h2>
-              {projects.length ? (
-                projects.map((p) => (
-                  <div className="card" key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <h3>{p.name}</h3>
-                      <p style={{ margin: 0 }}>
-                        {p.product_name || 'No product imported'} · {p.status} · {p.order_state==='review'?'Preview ready · Open Studio':p.order_state==='staged'?'In production':p.order_state.replaceAll('_',' ')}
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        className="text-btn"
-                        onClick={async () => {
-                          if (!window.confirm(`Delete "${p.name}"?`)) return;
-                          await api(`/projects/${p.id}`, { method: 'DELETE' });
-                          await refresh();
-                        }}
-                      >
-                        Delete
-                      </button>
-                      <button
-                        className="primary"
-                        onClick={() => {
-                          setActiveProject(p);
-                          setTab('studio');
-                        }}
-                      >
-                        Open →
-                      </button>
-                    </div>
+              <button className="primary" onClick={() => setShowNewProj(true)}>
+                + New Project
+              </button>
+            </div>
+            {projects.length ? (
+              projects.map((p) => (
+                <div className="card" key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <div>
+                    <h3>{p.name}</h3>
+                    <p style={{ margin: 0 }}>
+                      {p.product_name || 'No product imported'} · {p.status} · {p.order_state==='review'?'Preview ready · Open Studio':p.order_state==='staged'?'In production':p.order_state.replaceAll('_',' ')}
+                    </p>
                   </div>
-                ))
-              ) : (
-                <p>No projects yet.</p>
-              )}
-            </section>
-          </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      className="text-btn"
+                      onClick={async () => {
+                        if (!window.confirm(`Delete "${p.name}"?`)) return;
+                        await api(`/projects/${p.id}`, { method: 'DELETE' });
+                        await refresh();
+                      }}
+                    >
+                      Delete
+                    </button>
+                    <button
+                      className="primary"
+                      onClick={() => {
+                        setActiveProject(p);
+                        setTab('studio');
+                      }}
+                    >
+                      Open →
+                    </button>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="card">
+                <p style={{ margin: 0 }}>No projects yet. Click <strong>+ New Project</strong> to start your first video.</p>
+              </div>
+            )}
+
+            {showNewProj && (
+              <div className="sheet-backdrop" onClick={() => setShowNewProj(false)}>
+                <div className="sheet-card" role="dialog" aria-modal="true" aria-label="New Project" onClick={(e) => e.stopPropagation()}>
+                  <div className="sheet-head">
+                    <h2>New Project</h2>
+                    <button type="button" className="text-btn" onClick={() => setShowNewProj(false)} aria-label="Close">
+                      ✕
+                    </button>
+                  </div>
+                  <label>
+                    Project Name
+                    <input autoFocus value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="e.g. Launch Reel" />
+                  </label>
+                  <label>
+                    Import Product (optional)
+                    <select value={projProd} onChange={(e) => setProjProd(e.target.value)}>
+                      <option value="">Choose later</option>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="controls" style={{ justifyContent: 'flex-end', marginBottom: 0 }}>
+                    <button type="button" className="secondary" onClick={() => setShowNewProj(false)}>
+                      Cancel
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={!projName.trim()}
+                      onClick={async () => {
+                        await api('/projects', jsonReq({ name: projName, product_id: projProd || null }));
+                        setProjName('');
+                        setProjProd('');
+                        setShowNewProj(false);
+                        await refresh();
+                      }}
+                    >
+                      Create Project
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
         ) : activeProject ? (
           <StudioView key={activeProject.id}
             me={me}
