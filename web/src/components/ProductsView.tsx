@@ -277,7 +277,7 @@ function ProductCard({
       </details>
       <details style={{ marginTop: 12 }}>
         <summary style={{ cursor: 'pointer', fontSize: 13, color: '#475569', fontWeight: 600 }}>
-          Advanced: Multi-Photo RealityKit Scan &amp; Template Form
+          Advanced: Multi-Photo 3D Scan &amp; Template
         </summary>
         <div style={{ marginTop: 10 }}>
       <ProceduralModelForm saved={modelDetails.method === 'procedural' ? modelDetails.specification : undefined} productId={product.id} disabled={photos.length === 0 || busy || ['queued', 'running'].includes(modelJob.state)} onBuilt={setModelJob} />

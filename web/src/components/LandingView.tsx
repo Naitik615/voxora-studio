@@ -62,10 +62,10 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
 
       <section className="landing-hero">
         <div className="landing-hero-copy">
-          <span className="eyebrow">Truth-Grounded AI Commercial Studio</span>
-          <h1>Turn real product scans into studio-grade ad videos.</h1>
+          <span className="eyebrow">AI Product Video Studio</span>
+          <h1>Turn your real product photos into studio-quality ad videos.</h1>
           <p>
-            Lock your product&apos;s real 360° photos, 3D geometry, and verified specs before directing a single frame — zero distorted labels.
+            Most AI video tools change your product&apos;s look and label text. Voxora uses your real photos and verified details before creating a single frame.
           </p>
           <div className="hero-actions" style={{ marginTop: 26 }}>
             <button className="btn-gold" onClick={() => onStart(true)}>
@@ -76,8 +76,8 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
             </button>
           </div>
           <div className="trust-row">
-            <span>✓ 360° Phone Capture</span>
-            <span>✓ 2D Claude Storyboard</span>
+            <span>✓ Easy Phone Photo Guide</span>
+            <span>✓ Animated Story Preview</span>
             <span>✓ Preview Before You Pay</span>
           </div>
         </div>
@@ -88,23 +88,23 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
         >
           <div className="studio-mock-top">
             <span className="tier-pill" style={{ background: 'rgba(255,255,255,0.1)', color: '#fde68a', borderColor: 'rgba(228,181,132,0.35)' }}>
-              Verified Production Spec
+              Verified Product Details
             </span>
-            <span>1080 × 1920 · 30fps</span>
+            <span>Full HD Vertical Video</span>
           </div>
 
           <div className="studio-mock-screen">
             <div className="mock-reel-frame">
               <div className="mock-reel-sheen" style={{ transform: `translateX(${sheenX}%)` }} />
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#e2e8f0', position: 'relative', zIndex: 2 }}>
-                <span>9:16 REEL</span>
-                <span style={{ color: '#fbbf24' }}>● REC</span>
+                <span>REEL AD</span>
+                <span style={{ color: '#fbbf24' }}>● READY</span>
               </div>
               <div style={{ textAlign: 'center', position: 'relative', zIndex: 2 }}>
                 <div style={{ width: 54, height: 54, margin: '0 auto 8px', borderRadius: 999, border: '1.5px solid rgba(228,181,132,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)' }}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#fde68a' }}>360°</span>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#fde68a' }}>REAL</span>
                 </div>
-                <div style={{ fontSize: 10, color: '#cbd5e1' }}>Real Product Lock</div>
+                <div style={{ fontSize: 10, color: '#cbd5e1' }}>Exact Product Match</div>
               </div>
               <div style={{ fontSize: 10, color: '#fff8eb', background: 'rgba(15,23,42,0.72)', border: '1px solid rgba(228,181,132,0.45)', borderRadius: 8, padding: '5px 7px', textAlign: 'center', position: 'relative', zIndex: 2 }}>
                 Preview Before Pay
@@ -113,28 +113,28 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
 
             <div className="mock-spec-list">
               <div className="mock-spec-row">
-                <span>Product Source</span>
-                <strong>360° Scan + .GLB</strong>
+                <span>Product Photos</span>
+                <strong>All Angles Saved</strong>
               </div>
               <div className="mock-spec-row">
-                <span>Storyboard</span>
-                <strong>7/7 Brief Locked</strong>
+                <span>Ad Plan</span>
+                <strong>7/7 Details Ready</strong>
               </div>
               <div className="mock-spec-row">
-                <span>2D Anim Preview</span>
-                <strong>Claude Sonnet 5.6</strong>
+                <span>Story Preview</span>
+                <strong>Animated + Sound</strong>
               </div>
               <div className="mock-spec-row">
                 <span>Delivery</span>
-                <strong>Watermark → Clean</strong>
+                <strong>Preview → Clean HD</strong>
               </div>
             </div>
           </div>
 
           <div className="mock-timeline">
-            <div className={`mock-tl-step ${activeStage === 0 ? 'active' : ''}`}>01 · Capture &amp; 3D</div>
-            <div className={`mock-tl-step ${activeStage === 1 ? 'active' : ''}`}>02 · Direct &amp; 2D</div>
-            <div className={`mock-tl-step ${activeStage === 2 ? 'active' : ''}`}>03 · Pay &amp; Export</div>
+            <div className={`mock-tl-step ${activeStage === 0 ? 'active' : ''}`}>01 · Add Product</div>
+            <div className={`mock-tl-step ${activeStage === 1 ? 'active' : ''}`}>02 · Plan &amp; Preview</div>
+            <div className={`mock-tl-step ${activeStage === 2 ? 'active' : ''}`}>03 · Pay &amp; Download</div>
           </div>
         </div>
       </section>
@@ -142,82 +142,82 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
       <section className="landing-section reveal">
         <div className="section-head">
           <span className="eyebrow">How It Works</span>
-          <h2>Four focused steps from scan to final ad</h2>
+          <h2>Four simple steps from phone photos to final ad</h2>
         </div>
         <div className="features-grid">
           <div className="card">
             <div className="card-icon">1</div>
-            <h3>360° Phone Scan &amp; 3D</h3>
-            <p style={{ margin: 0 }}>Scan a QR code, capture sharp orbit photos, and inspect a rotatable `.glb` 3D preview.</p>
+            <h3>Guided Phone Photos</h3>
+            <p style={{ margin: 0 }}>Scan a QR code on your phone, take clear photos from all sides, and confirm your product details.</p>
           </div>
           <div className="card">
             <div className="card-icon">2</div>
-            <h3>7-Point Director Chat</h3>
-            <p style={{ margin: 0 }}>Refine duration, theme, shots, and audio rules naturally until your brief hits 100%.</p>
+            <h3>Simple Ad Chat</h3>
+            <p style={{ margin: 0 }}>Tell our AI director your video length, mood, shots, and music preferences in plain language.</p>
           </div>
           <div className="card">
             <div className="card-icon">3</div>
-            <h3>2D Animated Preview</h3>
-            <p style={{ margin: 0 }}>Watch a live 9:16 Claude 2D storyboard with voiceover and SFX before locking your quote.</p>
+            <h3>Animated Story Preview</h3>
+            <p style={{ margin: 0 }}>Watch a scene-by-scene animated preview with sound and voiceover before you confirm your order.</p>
           </div>
           <div className="card">
             <div className="card-icon">4</div>
-            <h3>Preview → Clean Export</h3>
-            <p style={{ margin: 0 }}>Inspect the watermarked render first, then unlock the clean 1080p master via Razorpay.</p>
+            <h3>Preview → Clean Download</h3>
+            <p style={{ margin: 0 }}>Watch the watermarked video first. Pay only when you are happy to unlock the clean final video.</p>
           </div>
         </div>
       </section>
 
       <section id="formats" className="landing-section reveal">
         <div className="section-head">
-          <span className="eyebrow">Ad Formats &amp; Quality Tiers</span>
-          <h2>Built for every commercial channel</h2>
+          <span className="eyebrow">Video Styles &amp; Quality</span>
+          <h2>Made for every social and store channel</h2>
         </div>
         <div className="stats-grid">
           <div className="stat-card">
             <span className="eyebrow">Social &amp; Reels · Standard</span>
-            <h3>15s Vertical Hook</h3>
-            <p style={{ margin: 0 }}>Fast-paced reveals, smooth camera orbits, and bold on-screen callouts.</p>
+            <h3>15s Quick Reel</h3>
+            <p style={{ margin: 0 }}>Fast product reveals, smooth zoom shots, and bold on-screen offers.</p>
           </div>
           <div className="stat-card">
-            <span className="eyebrow">E-Commerce PDP · High</span>
-            <h3>30s Studio Showcase</h3>
-            <p style={{ margin: 0 }}>360° macro shots highlighting materials, packaging labels, and finishes.</p>
+            <span className="eyebrow">Online Store · High</span>
+            <h3>30s Product Showcase</h3>
+            <p style={{ margin: 0 }}>Clear close-ups showing product texture, packaging labels, and finishes.</p>
           </div>
           <div className="stat-card">
             <span className="eyebrow">Brand Launch · Cinema</span>
-            <h3>20s Luxury Hero</h3>
-            <p style={{ margin: 0 }}>Warm studio lighting, expressive character scenes, and bespoke brand storytelling.</p>
+            <h3>20s Story Ad</h3>
+            <p style={{ margin: 0 }}>Warm lighting, lifestyle scenes with people, and memorable brand storytelling.</p>
           </div>
         </div>
       </section>
 
       <section id="regulations" className="landing-section reveal">
         <div className="section-head">
-          <span className="eyebrow">Usage, Privacy &amp; Safeguards</span>
-          <h2>Commercial trust by design</h2>
+          <span className="eyebrow">Safety &amp; Privacy</span>
+          <h2>Built for business trust</h2>
         </div>
         <div className="policy-grid">
           <div className="policy-card">
-            <h3>Truthful Product Claims</h3>
-            <p style={{ margin: 0 }}>Owners confirm all names, prices, and purity claims — AI never invents unverified specs.</p>
+            <h3>Your Real Details Only</h3>
+            <p style={{ margin: 0 }}>You confirm the product name, price, and material details — our AI never guesses or invents claims.</p>
           </div>
           <div className="policy-card">
-            <h3>Traceable Preview Watermarks</h3>
-            <p style={{ margin: 0 }}>Unpaid previews carry a diagonal ID, email, and timestamp watermark until payment clears.</p>
+            <h3>Protected Preview Videos</h3>
+            <p style={{ margin: 0 }}>Unpaid preview videos carry a light watermark with your account ID and date until payment is complete.</p>
           </div>
           <div className="policy-card">
-            <h3>Private Asset Isolation</h3>
-            <p style={{ margin: 0 }}>Photos, 3D `.glb` files, and clean masters remain private to your verified account.</p>
+            <h3>Private Files &amp; Media</h3>
+            <p style={{ margin: 0 }}>Your product photos, storyboards, and final clean videos stay private inside your own account.</p>
           </div>
         </div>
       </section>
 
       <section className="landing-cta reveal">
         <div>
-          <span className="eyebrow">Ready to Launch</span>
-          <h2>Create your first product reel in minutes.</h2>
-          <p>Start with your phone camera, preview your storyboard in 2D, and pay only when you approve the final video.</p>
+          <span className="eyebrow">Ready to Start</span>
+          <h2>Create your first product ad in minutes.</h2>
+          <p>Capture photos on your phone, preview the animated story, and pay only when you approve the final video.</p>
         </div>
         <div className="hero-actions">
           <button className="btn-gold" onClick={() => onStart(true)}>
@@ -234,7 +234,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
           <img src="/voxora-logo.jpg" alt="Voxora" className="brand-img" style={{ width: 26, height: 26 }} />
           <span>voxora</span>
         </div>
-        <span>AI Product Advertisement Studio · Truth-Grounded 3D &amp; Video Pipeline · © {new Date().getFullYear()} Voxora</span>
+        <span>AI Product Video Studio · © {new Date().getFullYear()} Voxora</span>
       </footer>
     </div>
   );

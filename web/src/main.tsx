@@ -179,25 +179,25 @@ function App() {
             <section className="workflow-grid">
               <div className="step-card">
                 <div className="step-num">1</div>
-                <h3>Capture & Confirm 3D</h3>
-                <p style={{ margin: 0 }}>Scan your product with the Level 2 guided phone camera, build its 3D model, and confirm details.</p>
+                <h3>Add &amp; Confirm Product</h3>
+                <p style={{ margin: 0 }}>Take clear photos with your phone camera and confirm your product details.</p>
               </div>
               <div className="step-card">
                 <div className="step-num">2</div>
-                <h3>100% Storyboard Studio</h3>
-                <p style={{ margin: 0 }}>Chat with Voxora AI until direction reaches 100%, then preview your 2D animated storyboard.</p>
+                <h3>Plan Storyboard</h3>
+                <p style={{ margin: 0 }}>Chat with Voxora AI until all 7 details are ready, then watch your animated preview.</p>
               </div>
               <div className="step-card">
                 <div className="step-num">3</div>
-                <h3>Preview & Deliver</h3>
-                <p style={{ margin: 0 }}>Lock your dynamic quote, review the watermarked render, and unlock the clean final video.</p>
+                <h3>Preview &amp; Download</h3>
+                <p style={{ margin: 0 }}>Lock your price, watch the watermarked preview, and pay only when you are ready for the clean video.</p>
               </div>
             </section>
 
             {health && (
               <section className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
                 <div>
-                  <strong>Engine Cluster Status</strong>
+                  <strong>System Status</strong>
                   <div className="hint" style={{ marginTop: 2 }}>
                     {Object.entries(health.engines)
                       .map(([k, v]) => `${k}: ${v.ready ? 'Ready' : 'Offline'}`)

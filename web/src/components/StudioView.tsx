@@ -4,9 +4,9 @@ import type { Me, Order, Quality, Photo, Product, Project, StoryState } from '..
 import { StoryboardAnimator, type AnimFrame } from './StoryboardAnimator';
 
 const tiers = {
-  standard: ['Standard','Wan 1.3B · Simple product shots'],
-  high: ['High','Wan 5B · Detailed scenes and movement'],
-  cinema: ['Cinema','Wan A14B · Complex scenes and character motion']
+  standard: ['Standard', 'Simple, clean product shots'],
+  high: ['High', 'Detailed scenes and smooth movement'],
+  cinema: ['Cinema', 'Full story scenes and character motion']
 } as const;
 
 export function StudioView({
@@ -603,7 +603,7 @@ export function StudioView({
                       <div className="profile" style={{ marginBottom: 12 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6 }}>
                           <strong>
-                            Generating scenes with Claude ({animProgress.completed}/{animProgress.total || story.storyboard.scenes.length})
+                            Creating animated preview ({animProgress.completed}/{animProgress.total || story.storyboard.scenes.length})
                           </strong>
                           <span>{animProgress.pct}%</span>
                         </div>
