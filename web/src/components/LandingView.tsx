@@ -48,9 +48,6 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
     };
   }, []);
 
-  const activeStage = scrollPct < 22 ? 0 : scrollPct < 55 ? 1 : 2;
-  const sheenX = ((scrollY * 0.25) % 140 - 70).toFixed(1);
-
   return (
     <div className="landing" ref={rootRef}>
       <div className="scroll-progress" style={{ width: `${scrollPct}%` }} aria-hidden="true" />
@@ -67,7 +64,7 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
           <p>
             Most AI video tools change your product&apos;s look and label text. Voxora uses your real photos and verified details before creating a single frame.
           </p>
-          <div className="hero-actions" style={{ marginTop: 26 }}>
+          <div className="hero-actions" style={{ marginTop: 26, justifyContent: 'center' }}>
             <button className="btn-gold" onClick={() => onStart(true)}>
               Start Creating Free →
             </button>
@@ -75,66 +72,10 @@ export function LandingView({ onStart }: { onStart: (registerMode?: boolean) => 
               Sign in to Studio
             </button>
           </div>
-          <div className="trust-row">
+          <div className="trust-row" style={{ justifyContent: 'center' }}>
             <span>✓ Easy Phone Photo Guide</span>
             <span>✓ Animated Story Preview</span>
             <span>✓ Preview Before You Pay</span>
-          </div>
-        </div>
-
-        <div
-          className="hero-stage"
-          style={{ transform: `translate3d(0, ${Math.min(18, scrollY * 0.025).toFixed(1)}px, 0)` }}
-        >
-          <div className="studio-mock-top">
-            <span className="tier-pill" style={{ background: 'rgba(255,255,255,0.1)', color: '#fde68a', borderColor: 'rgba(228,181,132,0.35)' }}>
-              Verified Product Details
-            </span>
-            <span>Full HD Vertical Video</span>
-          </div>
-
-          <div className="studio-mock-screen">
-            <div className="mock-reel-frame">
-              <div className="mock-reel-sheen" style={{ transform: `translateX(${sheenX}%)` }} />
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#e2e8f0', position: 'relative', zIndex: 2 }}>
-                <span>REEL AD</span>
-                <span style={{ color: '#fbbf24' }}>● READY</span>
-              </div>
-              <div style={{ textAlign: 'center', position: 'relative', zIndex: 2 }}>
-                <div style={{ width: 54, height: 54, margin: '0 auto 8px', borderRadius: 999, border: '1.5px solid rgba(228,181,132,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)' }}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#fde68a' }}>REAL</span>
-                </div>
-                <div style={{ fontSize: 10, color: '#cbd5e1' }}>Exact Product Match</div>
-              </div>
-              <div style={{ fontSize: 10, color: '#fff8eb', background: 'rgba(15,23,42,0.72)', border: '1px solid rgba(228,181,132,0.45)', borderRadius: 8, padding: '5px 7px', textAlign: 'center', position: 'relative', zIndex: 2 }}>
-                Preview Before Pay
-              </div>
-            </div>
-
-            <div className="mock-spec-list">
-              <div className="mock-spec-row">
-                <span>Product Photos</span>
-                <strong>All Angles Saved</strong>
-              </div>
-              <div className="mock-spec-row">
-                <span>Ad Plan</span>
-                <strong>7/7 Details Ready</strong>
-              </div>
-              <div className="mock-spec-row">
-                <span>Story Preview</span>
-                <strong>Animated + Sound</strong>
-              </div>
-              <div className="mock-spec-row">
-                <span>Delivery</span>
-                <strong>Preview → Clean HD</strong>
-              </div>
-            </div>
-          </div>
-
-          <div className="mock-timeline">
-            <div className={`mock-tl-step ${activeStage === 0 ? 'active' : ''}`}>01 · Add Product</div>
-            <div className={`mock-tl-step ${activeStage === 1 ? 'active' : ''}`}>02 · Plan &amp; Preview</div>
-            <div className={`mock-tl-step ${activeStage === 2 ? 'active' : ''}`}>03 · Pay &amp; Download</div>
           </div>
         </div>
       </section>
