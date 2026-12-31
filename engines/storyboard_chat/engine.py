@@ -157,11 +157,19 @@ def plan_guided_shots(name: str, description: str, image_bytes: bytes) -> dict[s
     b64 = base64.b64encode(image_bytes).decode("ascii")
     prompt = (
         f"Product name: {name}\nNotes: {description}\n"
-        "Look at this first photo and identify what the product actually is (e.g. Stud Earring, Jewellery Set, Brooch, Ring, Bottle, Watch).\n"
-        "Then choose 3 to 4 easy, natural camera angles a shopkeeper can take while the item (or set) rests on a table.\n"
-        "IMPORTANT: If it is a pair or multi-piece set, or a flat item like a brooch/necklace, do NOT ask for impossible strict 90-degree edge views—ask for gentle angled views (e.g. 'Tilt slightly from the left so all pieces are visible', 'Tilt slightly from the right', 'Close-up of the front detail', 'Back view showing clasp/post').\n"
+        "Look at this first photo and identify what the product actually is (e.g. Pair of Earrings, Jewellery Set, Brooch, Ring, Necklace, Watch).\n"
+        "Write 3 to 5 short, natural, everyday-language camera directions telling the user exactly what to show next so we see every important part clearly.\n"
+        "Examples for a pair of earrings or set:\n"
+        "- 'Show the front face of the left earring closely'\n"
+        "- 'Show the front face of the right earring'\n"
+        "- 'Show the side thickness and top of the left earring'\n"
+        "- 'Flip one earring over and show the back and post'\n"
+        "Examples for a brooch or ring:\n"
+        "- 'Show the front detail up close'\n"
+        "- 'Tilt to show the side thickness'\n"
+        "- 'Flip it over to show the back pin or inside band'\n"
+        "Speak like a helpful human photographer—never use robotic angle numbers like '90 degrees' or 'azimuth'.\n"
         "Each shot MUST use one of these angle keys: top, right, left, back, other.\n"
-        "Keep each instruction short and practical.\n"
         'Return ONLY valid JSON: {"product_type": string, "shots": [{"angle": "top"|"right"|"left"|"back"|"other", "instruction": string}]}'
     )
     try:
