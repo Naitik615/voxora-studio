@@ -96,6 +96,112 @@ def revoke_user(target_uid: UUID, uid: UUID = Depends(operator)):
     return {"approved": False}
 
 
+@router.get("/models")
+def list_model_requests(_uid: UUID = Depends(operator)):
+    with db() as c:
+        rows = c.execute(
+            """SELECT p.id, p.name, p.description, p.status, p.confirmed, p.created_at,
+                      u.email, u.full_name,
+                      EXISTS(SELECT 1 FROM voxora_v2.product_models m WHERE m.product_id=p.id)
+               FROM voxora_v2.products p
+               JOIN voxora_v2.users u ON u.id=p.user_id
+               WHERE p.status IN ('model_requested', 'model_ready', 'confirmed')
+               ORDER BY (p.status = 'model_requested') DESC, p.created_at DESC
+               LIMIT 200"""
+        ).fetchall()
+        out = []
+        for r in rows:
+            photos = c.execute(
+                """SELECT id, filename, angle
+                   FROM voxora_v2.product_photos
+                   WHERE product_id=%s ORDER BY created_at""",
+                (r[0],),
+            ).fetchall()
+            out.append(
+                {
+                    "id": str(r[0]),
+                    "name": r[1],
+                    "description": r[2],
+                    "status": r[3],
+                    "confirmed": bool(r[4]),
+                    "created_at": r[5].isoformat(),
+                    "user_email": r[6],
+                    "user_name": r[7] or "",
+                    "has_model": bool(r[8]),
+                    "photos": [
+                        {"id": str(ph[0]), "filename": ph[1], "angle": ph[2]}
+                        for ph in photos
+                    ],
+                }
+            )
+    return out
+
+
+@router.get("/models/{pid}/photos/{photo_id}")
+def download_model_photo(pid: UUID, photo_id: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            "SELECT storage_key, filename FROM voxora_v2.product_photos WHERE id=%s AND product_id=%s",
+            (photo_id, pid),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Photo not found.")
+    path = storage.get_path(row[0])
+    if not path.is_file():
+        raise HTTPException(404, "Photo file not found.")
+    return FileResponse(path, filename=row[1])
+
+
+@router.post("/models/{pid}/upload")
+async def upload_crafted_model(pid: UUID, file: UploadFile, _uid: UUID = Depends(operator)):
+    fname = (file.filename or "").lower()
+    if not fname.endswith(".glb"):
+        raise HTTPException(400, "Upload a .glb 3D model file.")
+    raw = await file.read(50 * 1024 * 1024 + 1)
+    if not raw or len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(400, "Model file must be between 1 byte and 50 MB.")
+    with db() as c:
+        row = c.execute(
+            """SELECT p.user_id, p.name, u.email, u.full_name
+               FROM voxora_v2.products p
+               JOIN voxora_v2.users u ON u.id=p.user_id
+               WHERE p.id=%s""",
+            (pid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Product not found.")
+        owner_uid, prod_name, email, full_name = row
+        model_key = f"{owner_uid}/products/{pid}/models/studio-{uuid4()}.glb"
+        out_path = storage.get_path(model_key)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(raw)
+        c.execute(
+            """INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
+               VALUES (%s, 'studio', %s, %s)
+               ON CONFLICT (product_id) DO UPDATE
+               SET quality='studio', storage_key=excluded.storage_key,
+                   details=excluded.details, created_at=now()""",
+            (pid, model_key, Jsonb({"method": "studio_crafted"})),
+        )
+        c.execute(
+            "UPDATE voxora_v2.products SET status='model_ready', confirmed=false WHERE id=%s",
+            (pid,),
+        )
+    origin = setting("VOXORA_PUBLIC_URL", "https://voxora-studio-mu.vercel.app").rstrip("/")
+    text, html = build_branded_email(
+        "Your 3D model is ready!",
+        full_name or email.split("@")[0],
+        [
+            f"Your 3D model for {prod_name} is ready! Check it out in Voxora Studio.",
+            "Sign in to rotate and inspect your 3D model, then click Confirm & Save to use it in your ad videos.",
+        ],
+        cta_label="Check Your 3D Model",
+        cta_url=f"{origin}/",
+    )
+    emailed = send_email(email, f"Your 3D model for {prod_name} is ready — Voxora", text, html=html)
+    return {"status": "model_ready", "emailed": emailed}
+
+
 def request_row(c, pid):
     row = c.execute(
         """SELECT o.state,o.details,p.user_id,o.preview_key,o.final_key,o.issue

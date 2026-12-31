@@ -32,6 +32,7 @@ def init_schema() -> None:
                 tier text NOT NULL DEFAULT 'standard',
                 email_verified boolean NOT NULL DEFAULT false,
                 approved boolean NOT NULL DEFAULT false,
+                product_slots int NOT NULL DEFAULT 1,
                 created_at timestamptz NOT NULL DEFAULT now()
             )"""
         )
@@ -39,6 +40,20 @@ def init_schema() -> None:
         c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS full_name text NOT NULL DEFAULT ''")
         c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS approved boolean NOT NULL DEFAULT true")
         c.execute("ALTER TABLE voxora_v2.users ALTER COLUMN approved SET DEFAULT false")
+        c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS product_slots int NOT NULL DEFAULT 1")
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS voxora_v2.product_slot_orders (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES voxora_v2.users(id) ON DELETE CASCADE,
+                amount_paise int NOT NULL DEFAULT 5000,
+                currency text NOT NULL DEFAULT 'INR',
+                state text NOT NULL DEFAULT 'created',
+                gateway_order_id text,
+                payment_ref text,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )"""
+        )
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.pending_signups (
                 email text PRIMARY KEY,
@@ -118,6 +133,8 @@ def init_schema() -> None:
         )
         c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS requested_shot text")
         c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS session_state text NOT NULL DEFAULT 'awaiting_shot'")
+        c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS shot_plan jsonb")
+        c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS shot_index int NOT NULL DEFAULT 0")
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.product_builder_state (
                 product_id uuid PRIMARY KEY REFERENCES voxora_v2.products(id) ON DELETE CASCADE,

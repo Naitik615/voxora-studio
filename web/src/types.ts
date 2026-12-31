@@ -5,6 +5,16 @@ export type Me = {
   tier: 'standard' | 'premium';
   email_verified?: boolean;
   approved?: boolean;
+  product_slots?: number;
+};
+
+export type ProductSlots = {
+  product_slots: number;
+  used_slots: number;
+  available_slots: number;
+  slot_price_inr: number;
+  slot_price_paise: number;
+  test_mode: boolean;
 };
 
 export type Product = {

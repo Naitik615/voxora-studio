@@ -144,6 +144,94 @@ def analyze_product_photos(name: str, description: str, photos: list[Path]) -> d
     return {k: str(res.get(k, ""))[:1000] for k in ("shape", "colors", "materials", "label_text", "fine_details", "uncertain_details")}
 
 
+def plan_guided_shots(name: str, description: str, image_bytes: bytes) -> dict[str, Any]:
+    """Understand the product from its first photo and return 4-5 tailored capture directions."""
+    default_shots = [
+        {"angle": "top", "instruction": "Click the Top View (straight above)"},
+        {"angle": "right", "instruction": "Click the Right Side View"},
+        {"angle": "left", "instruction": "Click the Left Side View"},
+        {"angle": "back", "instruction": "Click the Back View"},
+    ]
+    if not setting("VELONA_API_KEY"):
+        return {"product_type": name or "Product", "shots": default_shots}
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    prompt = (
+        f"Product name: {name}\nNotes: {description}\n"
+        "Look at this first photo and identify what the product actually is (e.g. Stud Earring, Ring, Bottle, Watch, Box).\n"
+        "Then choose 4 to 5 simple, clear camera directions for the remaining angles needed to understand its full 3D shape.\n"
+        "Each shot MUST use one of these angle keys: top, right, left, back, other.\n"
+        "Keep each instruction short and direct, starting with 'Click the ...' (e.g., 'Click the Top View (straight above)').\n"
+        'Return ONLY valid JSON: {"product_type": string, "shots": [{"angle": "top"|"right"|"left"|"back"|"other", "instruction": string}]}'
+    )
+    try:
+        raw = _complete(
+            "You are a helpful product photography guide. Output ONLY valid JSON.",
+            [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
+            350,
+        )
+        res = _parse_json(raw)
+        valid_angles = {"top", "right", "left", "back", "other"}
+        if isinstance(res, dict) and isinstance(res.get("shots"), list):
+            cleaned = []
+            for item in res["shots"][:6]:
+                if not isinstance(item, dict):
+                    continue
+                ang = str(item.get("angle", "other")).strip().lower()
+                if ang not in valid_angles:
+                    ang = "other"
+                inst = str(item.get("instruction", "")).strip()[:140]
+                if inst:
+                    cleaned.append({"angle": ang, "instruction": inst})
+            if len(cleaned) >= 2:
+                return {
+                    "product_type": str(res.get("product_type", name or "Product"))[:60],
+                    "shots": cleaned,
+                }
+    except Exception:
+        pass
+    return {"product_type": name or "Product", "shots": default_shots}
+
+
+def verify_guided_shot(
+    name: str,
+    expected_angle: str,
+    expected_instruction: str,
+    image_bytes: bytes,
+) -> dict[str, Any]:
+    """Check if the captured photo matches the requested angle/direction."""
+    if not setting("VELONA_API_KEY"):
+        return {"matches": True, "feedback": f"Saved {expected_angle} view."}
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    prompt = (
+        f"Product: {name}\n"
+        f"Requested direction: {expected_instruction} (angle: {expected_angle})\n"
+        "Look at the photo the user just took. Does this photo clearly show the requested view/angle and is the product visible and reasonably clear?\n"
+        "Be practical (slight tilt is okay as long as it is genuinely that view, e.g., top vs side vs back). Reject if it is clearly the wrong side/angle, too blurry, or the product is not visible.\n"
+        'If it does NOT match, give a friendly 1-sentence correction telling them what looks wrong and asking them to take the requested view.\n'
+        'Return ONLY valid JSON: {"matches": boolean, "feedback": string}'
+    )
+    try:
+        raw = _complete(
+            "You are a strict but friendly camera angle checker. Output ONLY valid JSON.",
+            [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
+            180,
+        )
+        res = _parse_json(raw)
+        if isinstance(res, dict) and "matches" in res:
+            matches = bool(res["matches"])
+            fb = str(res.get("feedback", "")).strip()[:200]
+            if not fb:
+                fb = (
+                    f"Great! {expected_angle.title()} view captured."
+                    if matches
+                    else f"That doesn't look like the {expected_angle} view. Please {expected_instruction.lower()}."
+                )
+            return {"matches": matches, "feedback": fb}
+    except Exception:
+        pass
+    return {"matches": True, "feedback": f"Saved {expected_angle} view."}
+
+
 def plan_capture_from_first_photo(name: str, description: str, image_bytes: bytes) -> dict[str, Any]:
     """Analyze the first product photo and return a 16-shot overlapping RealityKit photogrammetry plan."""
     b64 = base64.b64encode(image_bytes).decode("ascii")

@@ -18,10 +18,25 @@ type Details = {
 };
 const labels:Record<string,string>={submitted:'Needs review',preparing:'Preparing notebooks',production:'In production',staged:'Private draft',review:'Preview sent',awaiting_payment:'Awaiting payment',paid:'Paid'};
 type AdminUser = { id: string; email: string; full_name: string; email_verified: boolean; approved: boolean; tier: string; created_at: string };
+type AdminModelRequest = {
+  id: string;
+  name: string;
+  description: string;
+  status: string;
+  confirmed: boolean;
+  created_at: string;
+  user_email: string;
+  user_name: string;
+  has_model: boolean;
+  photos: { id: string; filename: string; angle: string }[];
+};
 
 export function ProductionDesk(){
-  const [deskTab, setDeskTab] = useState<'requests' | 'users'>('requests');
+  const [deskTab, setDeskTab] = useState<'requests' | 'models' | 'users'>('requests');
   const [rows,setRows]=useState<RequestRow[]>([]);
+  const [models, setModels] = useState<AdminModelRequest[]>([]);
+  const [modelBusy, setModelBusy] = useState('');
+  const [modelMsg, setModelMsg] = useState('');
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [userBusy, setUserBusy] = useState('');
   const [selected,select]=useState('');
@@ -30,14 +45,30 @@ export function ProductionDesk(){
   const [loading,setLoading]=useState(true);
   async function refresh(){
     try{
-      const [reqs, usrs] = await Promise.all([
+      const [reqs, mods, usrs] = await Promise.all([
         api<RequestRow[]>('/production'),
+        api<AdminModelRequest[]>('/production/models').catch(() => [] as AdminModelRequest[]),
         api<AdminUser[]>('/production/users').catch(() => [] as AdminUser[]),
       ]);
-      setRows(reqs);setUsers(usrs);setError('');
+      setRows(reqs);setModels(mods);setUsers(usrs);setError('');
     }
     catch(e){setError(String(e));}
     finally{setLoading(false);}
+  }
+  async function uploadModel(pid: string, file?: File) {
+    if (!file) return;
+    setModelBusy(pid);setError('');setModelMsg('');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await api<{ status: string; emailed: boolean }>(`/production/models/${pid}/upload`, {
+        method: 'POST',
+        body: form,
+      });
+      setModelMsg(res.emailed ? '3D model uploaded and customer notified by email.' : '3D model uploaded.');
+      await refresh();
+    } catch (e) { setError(String(e)); }
+    finally { setModelBusy(''); }
   }
   async function toggleUser(uid: string, approve: boolean) {
     setUserBusy(uid);setError('');
@@ -51,17 +82,70 @@ export function ProductionDesk(){
   const visible=rows.filter(r=>[r.name,r.email,r.product,labels[r.state]].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const row=visible.find(r=>r.id===selected)||visible[0];
   const pendingCount = users.filter(u => !u.approved).length;
+  const pendingModels = models.filter(m => m.status === 'model_requested').length;
   return <div className="production">
     <div className="prod-line"><div><div className="eyebrow">Admin Desk</div><h1>Production desk</h1></div>
       <div className="controls" style={{ margin: 0 }}>
         <div className="studio-tabs">
           <button type="button" className={`studio-tab ${deskTab === 'requests' ? 'active' : ''}`} onClick={() => setDeskTab('requests')}>Requests ({rows.length})</button>
+          <button type="button" className={`studio-tab ${deskTab === 'models' ? 'active' : ''}`} onClick={() => setDeskTab('models')}>3D Models ({pendingModels} pending)</button>
           <button type="button" className={`studio-tab ${deskTab === 'users' ? 'active' : ''}`} onClick={() => setDeskTab('users')}>Users ({pendingCount} pending)</button>
         </div>
         <button className="secondary" onClick={refresh}>Refresh</button>
       </div></div>
     {error&&<p role="alert">{error}</p>}
-    {deskTab === 'users' ? (
+    {modelMsg&&<p className="hint" style={{ margin: '0 0 12px' }}>{modelMsg}</p>}
+    {deskTab === 'models' ? (
+      <div className="card">
+        <h2>3D Model Requests</h2>
+        {!models.length ? <p>No 3D model requests yet.</p> : models.map(m => (
+          <div key={m.id} style={{ padding: '16px 0', borderTop: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <div>
+                <strong>{m.name}</strong>{' '}
+                <span className="tier-pill">
+                  {m.confirmed ? 'Confirmed' : m.status === 'model_requested' ? 'Needs 3D Model' : 'Model Ready'}
+                </span>
+                <div className="hint" style={{ marginTop: 2 }}>
+                  {m.user_name ? `${m.user_name} · ` : ''}{m.user_email} · {m.photos.length} photo(s) · {new Date(m.created_at).toLocaleString()}
+                </div>
+                {m.description && <p style={{ margin: '6px 0 0' }}>{m.description}</p>}
+              </div>
+              <label className="upload">
+                {modelBusy === m.id ? 'Uploading…' : m.has_model ? 'Replace .glb Model' : 'Upload .glb Model'}
+                <input
+                  type="file"
+                  accept=".glb,model/gltf-binary"
+                  disabled={modelBusy === m.id}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    void uploadModel(m.id, f);
+                  }}
+                />
+              </label>
+            </div>
+            {m.photos.length > 0 && (
+              <div className="photos" style={{ marginTop: 10 }}>
+                {m.photos.map(ph => (
+                  <div className="photo-item" key={ph.id}>
+                    <img src={apiUrl(`/production/models/${m.id}/photos/${ph.id}`)} alt={ph.angle} />
+                    <a
+                      className="text-btn"
+                      href={apiUrl(`/production/models/${m.id}/photos/${ph.id}`)}
+                      download={ph.filename}
+                      style={{ textAlign: 'center', display: 'block', marginTop: 4 }}
+                    >
+                      Download ({ph.angle})
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    ) : deskTab === 'users' ? (
       <div className="card">
         <h2>User Access Approvals</h2>
         {!users.length ? <p>No registered users yet.</p> : users.map(u => (

@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, apiUrl } from '../api';
 
+type GuidedShot = {
+  angle: string;
+  instruction: string;
+};
+
 type CaptureStatus = {
   product_id: string;
   product_name: string;
@@ -8,6 +13,8 @@ type CaptureStatus = {
   captured_count: number;
   requested_shot: string;
   session_state: 'awaiting_shot' | 'waiting' | 'completed';
+  shot_plan?: GuidedShot[];
+  shot_index?: number;
 };
 
 export function CaptureHud({ token, onExit }: { token: string; onExit?: () => void }) {
@@ -22,6 +29,8 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [cameraActive, setCameraActive] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [feedbackOk, setFeedbackOk] = useState(true);
 
   function stopCamera() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -109,25 +118,30 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
       const form = new FormData();
       form.append('file', blob, 'shot.jpg');
-      form.append('angle', 'other');
-      const res = await fetch(apiUrl(`/capture/${token}/photos`), { method: 'POST', body: form });
+      const res = await fetch(apiUrl(`/capture/${token}/guided-shot`), { method: 'POST', body: form });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         setErrorMsg(err.detail || 'Upload failed.');
       } else {
         const data = await res.json();
-        const nextShot = data.builder?.requested_shot || '';
+        setFeedbackOk(Boolean(data.accepted));
+        setFeedbackMsg(data.feedback || '');
+        const nextShot = data.requested_shot || '';
+        const completed = Boolean(data.completed);
         setSession((prev) =>
           prev
             ? {
                 ...prev,
-                captured_count: data.captured_count ?? prev.captured_count + 1,
+                status: completed ? 'completed' : 'active',
+                captured_count: data.captured_count ?? prev.captured_count,
                 requested_shot: nextShot,
-                session_state: nextShot ? 'awaiting_shot' : 'waiting',
+                session_state: completed ? 'completed' : 'awaiting_shot',
+                shot_plan: data.shot_plan ?? prev.shot_plan,
+                shot_index: data.shot_index ?? prev.shot_index,
               }
             : prev,
         );
-        if (nextShot && grantedRef.current) {
+        if (!completed && grantedRef.current) {
           void startCamera();
         }
       }
@@ -139,9 +153,12 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     }
   }
 
-  const wantsShot = Boolean(session && session.session_state === 'awaiting_shot' && session.requested_shot?.trim());
+  const wantsShot = Boolean(session && session.status !== 'completed' && session.session_state === 'awaiting_shot' && session.requested_shot?.trim());
+  const isCompleted = session?.status === 'completed' || session?.session_state === 'completed';
+  const totalSteps = session?.shot_plan?.length || 0;
+  const currentStep = (session?.shot_index || 0) + 1;
 
-  if (!wantsShot || uploading) {
+  if (!wantsShot || uploading || isCompleted) {
     return (
       <div
         className="capture-shell"
@@ -161,7 +178,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
             width: 68,
             height: 68,
             borderRadius: 18,
-            background: 'linear-gradient(135deg, #d97706, #b45309)',
+            background: isCompleted ? 'linear-gradient(135deg, #16a34a, #15803d)' : 'linear-gradient(135deg, #d97706, #b45309)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -171,23 +188,29 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
             boxShadow: '0 10px 30px rgba(217, 119, 6, 0.3)',
           }}
         >
-          V
+          {isCompleted ? '✓' : 'V'}
         </div>
-        <div style={{ fontSize: 13, letterSpacing: 2, textTransform: 'uppercase', color: '#f59e0b', fontWeight: 700 }}>
+        <div style={{ fontSize: 13, letterSpacing: 2, textTransform: 'uppercase', color: isCompleted ? '#4ade80' : '#f59e0b', fontWeight: 700 }}>
           Voxora Studio
         </div>
         <h2 style={{ margin: '10px 0 6px', fontSize: 22 }}>
-          {uploading ? 'Analysing shot & updating 3D…' : 'Waiting for another shot'}
+          {uploading
+            ? 'Checking photo & angle…'
+            : isCompleted
+              ? 'All angles captured!'
+              : 'Preparing camera guide…'}
         </h2>
-        <p style={{ color: '#cbd5e1', maxWidth: 300, fontSize: 14, lineHeight: 1.5 }}>
-          {session
-            ? `${session.product_name} · ${session.captured_count} photo(s) captured. Camera will wake up automatically when the next angle is requested.`
-            : 'Connecting to your studio session…'}
+        <p style={{ color: '#cbd5e1', maxWidth: 320, fontSize: 14, lineHeight: 1.5 }}>
+          {isCompleted
+            ? `${session?.product_name || 'Product'} · ${session?.captured_count || 0} photo(s) saved. Return to your computer and click Request 3D Model.`
+            : uploading
+              ? 'Verifying this view matches the requested direction…'
+              : 'Connecting to your studio session…'}
         </p>
         {errorMsg && <p style={{ color: '#fca5a5', fontSize: 13, marginTop: 10 }}>{errorMsg}</p>}
         {onExit && (
           <button className="secondary" onClick={onExit} style={{ marginTop: 22 }}>
-            Close
+            {isCompleted ? 'Done' : 'Close'}
           </button>
         )}
       </div>
@@ -201,7 +224,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
       <div className="capture-hud">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <strong>
-            {session?.product_name || 'Product'} · Shot #{(session?.captured_count || 0) + 1}
+            {session?.product_name || 'Product'} · {totalSteps ? `Angle ${currentStep} of ${totalSteps}` : 'First Photo'}
           </strong>
           {onExit && (
             <button className="secondary" onClick={onExit} style={{ padding: '5px 10px', fontSize: 12 }}>
@@ -212,21 +235,36 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
 
         <div className="capture-reticle">
           <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, color: '#fbbf24', marginBottom: 4 }}>
-            AI Requested Shot
+            {totalSteps ? 'Follow This Direction' : 'Start Scan'}
           </div>
           {session?.requested_shot}
         </div>
 
+        {feedbackMsg && (
+          <div
+            style={{
+              padding: '8px 12px',
+              borderRadius: 10,
+              background: feedbackOk ? 'rgba(22, 163, 74, 0.85)' : 'rgba(220, 38, 38, 0.88)',
+              color: '#ffffff',
+              textAlign: 'center',
+              fontSize: 13,
+              fontWeight: 600,
+            }}
+          >
+            {feedbackMsg}
+          </div>
+        )}
         {errorMsg && <div style={{ color: '#fca5a5', textAlign: 'center', fontSize: 13 }}>{errorMsg}</div>}
 
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
           {!cameraActive ? (
             <button className="primary" onClick={startCamera}>
-              Enable Camera for Shot
+              Enable Camera
             </button>
           ) : (
             <button className="primary" onClick={snapShot}>
-              Capture Shot
+              Capture
             </button>
           )}
         </div>

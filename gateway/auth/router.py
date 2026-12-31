@@ -448,7 +448,7 @@ def logout(response: Response, voxora_session: str | None = Cookie(None)):
 def me(uid: UUID = Depends(session_user)):
     with db() as c:
         row = c.execute(
-            "SELECT email, tier, email_verified, full_name, approved FROM voxora_v2.users WHERE id=%s",
+            "SELECT email, tier, email_verified, full_name, approved, product_slots FROM voxora_v2.users WHERE id=%s",
             (uid,),
         ).fetchone()
     if not row:
@@ -460,4 +460,5 @@ def me(uid: UUID = Depends(session_user)):
         "email_verified": row[2],
         "full_name": row[3] or "",
         "approved": bool(row[4]) or _is_operator(uid),
+        "product_slots": int(row[5] or 1),
     }

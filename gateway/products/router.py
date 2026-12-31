@@ -1,12 +1,15 @@
 """Product CRUD, photo uploads, Level 2 capture sessions, 3D model build/edit, and confirmation."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
@@ -14,7 +17,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from gateway.auth.router import current_user
 from gateway.core import jobs, storage
+from gateway.core.config import setting, test_mode
 from gateway.core.db import db
+
+SLOT_PRICE_PAISE = 5000
+SLOT_PRICE_INR = 50
 
 router = APIRouter(prefix="/api", tags=["products"])
 
@@ -76,10 +83,129 @@ def list_products(uid: UUID = Depends(current_user)):
     ]
 
 
+class SlotPaymentProof(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+def _slot_summary(c, uid: UUID) -> dict:
+    row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s", (uid,)).fetchone()
+    slots = int(row[0] if row and row[0] is not None else 1)
+    used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
+    return {
+        "product_slots": slots,
+        "used_slots": used,
+        "available_slots": max(0, slots - used),
+        "slot_price_inr": SLOT_PRICE_INR,
+        "slot_price_paise": SLOT_PRICE_PAISE,
+        "test_mode": test_mode(),
+    }
+
+
+@router.get("/products/slots")
+def get_product_slots(uid: UUID = Depends(current_user)):
+    with db() as c:
+        return _slot_summary(c, uid)
+
+
+@router.post("/products/slots/test-pay")
+def test_pay_product_slot(uid: UUID = Depends(current_user)):
+    if not test_mode():
+        raise HTTPException(404)
+    soid = uuid4()
+    with db() as c:
+        c.execute(
+            """INSERT INTO voxora_v2.product_slot_orders
+               (id, user_id, amount_paise, currency, state, payment_ref)
+               VALUES (%s, %s, %s, 'INR', 'paid', 'LOCAL_TEST')""",
+            (soid, uid, SLOT_PRICE_PAISE),
+        )
+        c.execute("UPDATE voxora_v2.users SET product_slots = product_slots + 1 WHERE id=%s", (uid,))
+        return _slot_summary(c, uid)
+
+
+@router.post("/products/slots/checkout")
+def checkout_product_slot(uid: UUID = Depends(current_user)):
+    if test_mode():
+        raise HTTPException(409, "Test mode uses simulated payment.")
+    key, secret = setting("RAZORPAY_KEY_ID"), setting("RAZORPAY_KEY_SECRET")
+    if not key or not secret:
+        raise HTTPException(503, "Razorpay credentials are not configured.")
+    soid = uuid4()
+    with httpx.Client(timeout=20, auth=(key, secret)) as client:
+        r = client.post(
+            "https://api.razorpay.com/v1/orders",
+            json={
+                "amount": SLOT_PRICE_PAISE,
+                "currency": "INR",
+                "receipt": str(soid),
+                "notes": {"voxora_slot_order": str(soid), "user_id": str(uid)},
+            },
+        )
+        r.raise_for_status()
+        gw = r.json()
+    with db() as c:
+        c.execute(
+            """INSERT INTO voxora_v2.product_slot_orders
+               (id, user_id, amount_paise, currency, state, gateway_order_id)
+               VALUES (%s, %s, %s, 'INR', 'created', %s)""",
+            (soid, uid, SLOT_PRICE_PAISE, gw["id"]),
+        )
+    return {"key": key, "order_id": gw["id"], "amount": SLOT_PRICE_PAISE, "currency": "INR"}
+
+
+@router.post("/products/slots/verify-payment")
+def verify_product_slot_payment(proof: SlotPaymentProof, uid: UUID = Depends(current_user)):
+    if test_mode():
+        raise HTTPException(409, "Test mode uses simulated payment.")
+    key, secret = setting("RAZORPAY_KEY_ID"), setting("RAZORPAY_KEY_SECRET")
+    if not key or not secret:
+        raise HTTPException(503, "Razorpay credentials are not configured.")
+    expected = hmac.new(
+        secret.encode(),
+        f"{proof.razorpay_order_id}|{proof.razorpay_payment_id}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, proof.razorpay_signature):
+        raise HTTPException(400, "Invalid payment signature.")
+    with httpx.Client(timeout=20, auth=(key, secret)) as client:
+        r = client.get(f"https://api.razorpay.com/v1/payments/{proof.razorpay_payment_id}")
+        r.raise_for_status()
+        payment = r.json()
+    if (
+        payment.get("status") != "captured"
+        or payment.get("order_id") != proof.razorpay_order_id
+        or payment.get("amount") != SLOT_PRICE_PAISE
+        or payment.get("currency") != "INR"
+    ):
+        raise HTTPException(409, "Payment is not captured for this ₹50 slot order.")
+    with db() as c:
+        updated = c.execute(
+            """UPDATE voxora_v2.product_slot_orders
+               SET state='paid', payment_ref=%s, updated_at=now()
+               WHERE gateway_order_id=%s AND user_id=%s AND state='created'
+               RETURNING id""",
+            (proof.razorpay_payment_id, proof.razorpay_order_id, uid),
+        ).fetchone()
+        if not updated:
+            raise HTTPException(409, "Slot order not found or already unlocked.")
+        c.execute("UPDATE voxora_v2.users SET product_slots = product_slots + 1 WHERE id=%s", (uid,))
+        return _slot_summary(c, uid)
+
+
 @router.post("/products")
 def create_product(body: ProductIn, uid: UUID = Depends(current_user)):
     pid = uuid4()
     with db() as c:
+        row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s FOR UPDATE", (uid,)).fetchone()
+        slots = int(row[0] if row and row[0] is not None else 1)
+        used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
+        if used >= slots:
+            raise HTTPException(
+                402,
+                f"You have used all {slots} product slot(s). Unlock an extra slot for ₹{SLOT_PRICE_INR} to add another product.",
+            )
         c.execute(
             "INSERT INTO voxora_v2.products (id, user_id, name, description) VALUES (%s, %s, %s, %s)",
             (pid, uid, body.name.strip(), body.description.strip()),
@@ -379,13 +505,12 @@ def _run_builder_update(
 def create_capture_session(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         _require_product(c, pid, uid)
-        b_row = c.execute("SELECT requested_shot FROM voxora_v2.product_builder_state WHERE product_id=%s", (pid,)).fetchone()
-        req_shot = (b_row[0] if b_row and b_row[0] else None) or "Main front photo of the product"
+        req_shot = "Take 1 clear photo of your product (front view)"
         token = secrets.token_urlsafe(24)
         expires = datetime.now(timezone.utc) + timedelta(minutes=30)
         c.execute(
-            """INSERT INTO voxora_v2.capture_sessions (token, product_id, user_id, requested_shot, session_state, expires_at)
-               VALUES (%s, %s, %s, %s, 'awaiting_shot', %s)""",
+            """INSERT INTO voxora_v2.capture_sessions (token, product_id, user_id, requested_shot, session_state, shot_plan, shot_index, expires_at)
+               VALUES (%s, %s, %s, %s, 'awaiting_shot', NULL, 0, %s)""",
             (token, pid, uid, req_shot, expires),
         )
     return {"token": token, "capture_path": f"/capture/{token}", "expires_at": expires.isoformat()}
@@ -395,10 +520,10 @@ def create_capture_session(pid: UUID, uid: UUID = Depends(current_user)):
 def get_capture_session(token: str):
     with db() as c:
         row = c.execute(
-            """SELECT cs.product_id, p.name, cs.status, cs.captured_count, cs.requested_shot, cs.session_state
+            """SELECT cs.product_id, p.name, cs.status, cs.captured_count, cs.requested_shot, cs.session_state, cs.shot_plan, cs.shot_index
                FROM voxora_v2.capture_sessions cs
                JOIN voxora_v2.products p ON p.id=cs.product_id
-               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active'""",
+               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status IN ('active', 'completed')""",
             (token,),
         ).fetchone()
     if not row:
@@ -410,6 +535,110 @@ def get_capture_session(token: str):
         "captured_count": row[3],
         "requested_shot": row[4] or "",
         "session_state": row[5] or "awaiting_shot",
+        "shot_plan": row[6] or [],
+        "shot_index": int(row[7] or 0),
+    }
+
+
+@router.post("/capture/{token}/guided-shot")
+async def upload_guided_shot(token: str, file: UploadFile = File()):
+    from psycopg.types.json import Jsonb
+    from engines.storyboard_chat.engine import plan_guided_shots, verify_guided_shot
+
+    with db() as c:
+        row = c.execute(
+            """SELECT cs.product_id, cs.user_id, p.name, p.description, cs.shot_plan, cs.shot_index, cs.captured_count
+               FROM voxora_v2.capture_sessions cs
+               JOIN voxora_v2.products p ON p.id=cs.product_id
+               JOIN voxora_v2.users u ON u.id=cs.user_id
+               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active' AND u.approved=true""",
+            (token,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Capture session expired or already completed.")
+    pid, uid, name, desc, shot_plan, shot_index, captured_count = row
+    raw = await file.read(25 * 1024 * 1024 + 1)
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(400, "Photo must be under 25 MB.")
+
+    # Step 1: First photo — understand the product and build the angle checklist
+    if not shot_plan:
+        _save_photo(uid, pid, raw, file.filename or "front.jpg", "front", 0.0, 15.0)
+        planned = plan_guided_shots(name, desc, raw)
+        shots = planned["shots"]
+        first_inst = shots[0]["instruction"]
+        with db() as c:
+            cnt = c.execute(
+                """UPDATE voxora_v2.capture_sessions
+                   SET shot_plan=%s, shot_index=0, requested_shot=%s, session_state='awaiting_shot', captured_count=captured_count+1
+                   WHERE token=%s RETURNING captured_count""",
+                (Jsonb(shots), first_inst, token),
+            ).fetchone()
+        return {
+            "accepted": True,
+            "feedback": f"Identified: {planned['product_type']}. Now follow each direction.",
+            "product_type": planned["product_type"],
+            "shot_plan": shots,
+            "shot_index": 0,
+            "requested_shot": first_inst,
+            "completed": False,
+            "captured_count": cnt[0] if cnt else captured_count + 1,
+        }
+
+    # Step 2+: Verify captured photo against the requested direction
+    idx = int(shot_index or 0)
+    if idx >= len(shot_plan):
+        with db() as c:
+            c.execute(
+                "UPDATE voxora_v2.capture_sessions SET status='completed', session_state='completed', requested_shot='' WHERE token=%s",
+                (token,),
+            )
+        return {
+            "accepted": True,
+            "feedback": "All angles captured!",
+            "shot_plan": shot_plan,
+            "shot_index": idx,
+            "requested_shot": "",
+            "completed": True,
+            "captured_count": captured_count,
+        }
+
+    target = shot_plan[idx]
+    verdict = verify_guided_shot(name, target["angle"], target["instruction"], raw)
+    if not verdict["matches"]:
+        return {
+            "accepted": False,
+            "feedback": verdict["feedback"],
+            "shot_plan": shot_plan,
+            "shot_index": idx,
+            "requested_shot": target["instruction"],
+            "completed": False,
+            "captured_count": captured_count,
+        }
+
+    _save_photo(uid, pid, raw, file.filename or f"{target['angle']}.jpg", target["angle"], None, None)
+    next_idx = idx + 1
+    done = next_idx >= len(shot_plan)
+    next_inst = "" if done else shot_plan[next_idx]["instruction"]
+    with db() as c:
+        cnt = c.execute(
+            """UPDATE voxora_v2.capture_sessions
+               SET shot_index=%s,
+                   requested_shot=%s,
+                   session_state=%s,
+                   status=%s,
+                   captured_count=captured_count+1
+               WHERE token=%s RETURNING captured_count""",
+            (next_idx, next_inst, "completed" if done else "awaiting_shot", "completed" if done else "active", token),
+        ).fetchone()
+    return {
+        "accepted": True,
+        "feedback": "All angles captured! Return to your computer and click Request 3D Model." if done else verdict["feedback"],
+        "shot_plan": shot_plan,
+        "shot_index": next_idx,
+        "requested_shot": next_inst,
+        "completed": done,
+        "captured_count": cnt[0] if cnt else captured_count + 1,
     }
 
 
@@ -601,6 +830,20 @@ def get_product_profile(pid: UUID, uid: UUID = Depends(current_user)):
     if not row:
         raise HTTPException(404, "Analyze the product first.")
     return row[0]
+
+
+@router.post("/products/{pid}/model/request")
+def request_product_model(pid: UUID, uid: UUID = Depends(current_user)):
+    with db() as c:
+        _require_product(c, pid, uid)
+        cnt = int(c.execute("SELECT count(*) FROM voxora_v2.product_photos WHERE product_id=%s", (pid,)).fetchone()[0])
+        if cnt < 1:
+            raise HTTPException(409, "Upload at least 1 product photo before requesting your 3D model.")
+        c.execute(
+            "UPDATE voxora_v2.products SET status='model_requested', confirmed=false WHERE id=%s",
+            (pid,),
+        )
+    return {"status": "model_requested"}
 
 
 @router.post("/products/{pid}/model")

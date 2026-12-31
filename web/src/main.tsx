@@ -171,13 +171,13 @@ function App() {
             </div>)}
             <section className="hero-banner">
               <div>
-                <p className="eyebrow" style={{ color: '#e0a978' }}>Studio Command Center</p>
-                <h1>Build accurate product ads</h1>
-                <p>Capture your product in 360°, lock its real 3D geometry, direct the storyboard with AI, and render commercial footage.</p>
+                <p className="eyebrow" style={{ color: '#e0a978' }}>Voxora Studio</p>
+                <h1>Create product ad videos</h1>
+                <p>Upload clear photos of your product, inspect its 3D model, plan your video with AI, and download your final ad.</p>
               </div>
               <div className="hero-actions">
                 <button className="btn-gold" onClick={() => setTab('products')}>
-                  + New Product Scan
+                  + Add Product
                 </button>
                 <button className="btn-glass" onClick={() => setTab('projects')}>
                   Open Projects
@@ -221,7 +221,7 @@ function App() {
               </div>
             </section>
 
-            {health && (
+            {health && adminId === me.id && (
               <section className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
                 <div>
                   <strong>System Status</strong>
