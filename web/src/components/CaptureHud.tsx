@@ -12,9 +12,10 @@ type CaptureStatus = {
   status: string;
   captured_count: number;
   requested_shot: string;
-  session_state: 'awaiting_shot' | 'waiting' | 'completed';
+  session_state: 'awaiting_shot' | 'confirming_type' | 'waiting' | 'completed';
   shot_plan?: GuidedShot[];
   shot_index?: number;
+  detected_type?: string;
 };
 
 export function CaptureHud({ token, onExit }: { token: string; onExit?: () => void }) {
@@ -31,6 +32,9 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [errorMsg, setErrorMsg] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
   const [feedbackOk, setFeedbackOk] = useState(true);
+  const [showCustomType, setShowCustomType] = useState(false);
+  const [customType, setCustomType] = useState('');
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   function stopCamera() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -128,6 +132,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         setFeedbackMsg(data.feedback || '');
         const nextShot = data.requested_shot || '';
         const completed = Boolean(data.completed);
+        const confirming = Boolean(data.confirm_type);
         setSession((prev) =>
           prev
             ? {
@@ -135,13 +140,14 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
                 status: completed ? 'completed' : 'active',
                 captured_count: data.captured_count ?? prev.captured_count,
                 requested_shot: nextShot,
-                session_state: completed ? 'completed' : 'awaiting_shot',
+                session_state: completed ? 'completed' : confirming ? 'confirming_type' : 'awaiting_shot',
                 shot_plan: data.shot_plan ?? prev.shot_plan,
                 shot_index: data.shot_index ?? prev.shot_index,
+                detected_type: data.product_type ?? prev.detected_type,
               }
             : prev,
         );
-        if (!completed && grantedRef.current) {
+        if (!completed && !confirming && grantedRef.current) {
           void startCamera();
         }
       }
@@ -153,10 +159,121 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
     }
   }
 
+  async function submitTypeConfirmation(confirmed: boolean) {
+    if (confirmBusy) return;
+    if (!confirmed && !customType.trim()) {
+      setErrorMsg('Please type what this product is.');
+      return;
+    }
+    setConfirmBusy(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch(apiUrl(`/capture/${token}/confirm-type`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmed,
+          product_type: confirmed ? '' : customType.trim(),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(err.detail || 'Could not confirm product.');
+        return;
+      }
+      const data = await res.json();
+      setShowCustomType(false);
+      setCustomType('');
+      setFeedbackOk(true);
+      setFeedbackMsg(`Got it: ${data.product_type}. Follow each direction below.`);
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              session_state: 'awaiting_shot',
+              detected_type: data.product_type,
+              shot_plan: data.shot_plan,
+              shot_index: 0,
+              requested_shot: data.requested_shot || '',
+            }
+          : prev,
+      );
+      if (grantedRef.current) {
+        void startCamera();
+      }
+    } catch {
+      setErrorMsg('Connection interrupted. Please retry.');
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
   const wantsShot = Boolean(session && session.status !== 'completed' && session.session_state === 'awaiting_shot' && session.requested_shot?.trim());
+  const isConfirming = session?.session_state === 'confirming_type';
   const isCompleted = session?.status === 'completed' || session?.session_state === 'completed';
   const totalSteps = session?.shot_plan?.length || 0;
   const currentStep = (session?.shot_index || 0) + 1;
+
+  if (isConfirming && !uploading) {
+    return (
+      <div
+        className="capture-shell"
+        style={{
+          background: 'linear-gradient(160deg, #0b132b 0%, #1c2541 100%)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 28,
+          textAlign: 'center',
+          color: '#f8fafc',
+        }}
+      >
+        <div style={{ fontSize: 12, letterSpacing: 2, textTransform: 'uppercase', color: '#f59e0b', fontWeight: 700 }}>
+          Confirm Product
+        </div>
+        <h2 style={{ margin: '10px 0 8px', fontSize: 24 }}>
+          Is this a {session?.detected_type || 'product'}?
+        </h2>
+        <p style={{ color: '#cbd5e1', maxWidth: 320, fontSize: 14, lineHeight: 1.5, marginBottom: 20 }}>
+          Confirm so we can ask for the exact right camera angles.
+        </p>
+        {!showCustomType ? (
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button className="primary" disabled={confirmBusy} onClick={() => void submitTypeConfirmation(true)}>
+              {confirmBusy ? 'Starting…' : 'Yes'}
+            </button>
+            <button className="secondary" disabled={confirmBusy} onClick={() => { setErrorMsg(''); setShowCustomType(true); }}>
+              No
+            </button>
+          </div>
+        ) : (
+          <div style={{ width: '100%', maxWidth: 320, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <input
+              autoFocus
+              disabled={confirmBusy}
+              value={customType}
+              onChange={(e) => setCustomType(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && customType.trim()) void submitTypeConfirmation(false);
+              }}
+              placeholder="Type what it is (e.g. Brooch, Earring)"
+              style={{ width: '100%' }}
+            />
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+              <button className="secondary" disabled={confirmBusy} onClick={() => setShowCustomType(false)}>
+                Back
+              </button>
+              <button className="primary" disabled={confirmBusy || !customType.trim()} onClick={() => void submitTypeConfirmation(false)}>
+                {confirmBusy ? 'Updating…' : 'Continue'}
+              </button>
+            </div>
+          </div>
+        )}
+        {errorMsg && <p style={{ color: '#fca5a5', fontSize: 13, marginTop: 12 }}>{errorMsg}</p>}
+      </div>
+    );
+  }
 
   if (!wantsShot || uploading || isCompleted) {
     return (

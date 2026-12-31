@@ -520,7 +520,7 @@ def create_capture_session(pid: UUID, uid: UUID = Depends(current_user)):
 def get_capture_session(token: str):
     with db() as c:
         row = c.execute(
-            """SELECT cs.product_id, p.name, cs.status, cs.captured_count, cs.requested_shot, cs.session_state, cs.shot_plan, cs.shot_index
+            """SELECT cs.product_id, p.name, cs.status, cs.captured_count, cs.requested_shot, cs.session_state, cs.shot_plan, cs.shot_index, cs.detected_type
                FROM voxora_v2.capture_sessions cs
                JOIN voxora_v2.products p ON p.id=cs.product_id
                WHERE cs.token=%s AND cs.expires_at>now() AND cs.status IN ('active', 'completed')""",
@@ -537,6 +537,80 @@ def get_capture_session(token: str):
         "session_state": row[5] or "awaiting_shot",
         "shot_plan": row[6] or [],
         "shot_index": int(row[7] or 0),
+        "detected_type": row[8] or "",
+    }
+
+
+class ConfirmTypeIn(BaseModel):
+    confirmed: bool
+    product_type: str = Field(default="", max_length=60)
+
+
+@router.post("/capture/{token}/confirm-type")
+def confirm_capture_type(token: str, body: ConfirmTypeIn):
+    from psycopg.types.json import Jsonb
+    from engines.storyboard_chat.engine import plan_guided_shots
+
+    with db() as c:
+        row = c.execute(
+            """SELECT cs.product_id, p.name, p.description, cs.shot_plan, cs.detected_type
+               FROM voxora_v2.capture_sessions cs
+               JOIN voxora_v2.products p ON p.id=cs.product_id
+               WHERE cs.token=%s AND cs.expires_at>now() AND cs.status='active'""",
+            (token,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Capture session expired.")
+    pid, prod_name, prod_desc, shot_plan, detected_type = row
+    if body.confirmed:
+        shots = shot_plan or []
+        req = shots[0]["instruction"] if shots else ""
+        with db() as c:
+            c.execute(
+                "UPDATE voxora_v2.capture_sessions SET session_state='awaiting_shot', requested_shot=%s WHERE token=%s",
+                (req, token),
+            )
+        return {
+            "session_state": "awaiting_shot",
+            "product_type": detected_type or prod_name,
+            "shot_plan": shots,
+            "shot_index": 0,
+            "requested_shot": req,
+        }
+
+    corrected = body.product_type.strip()
+    if not corrected:
+        raise HTTPException(400, "Please type what this product is.")
+    with db() as c:
+        ph = c.execute(
+            "SELECT storage_key FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at LIMIT 1",
+            (pid,),
+        ).fetchone()
+    raw = storage.get_path(ph[0]).read_bytes() if ph and storage.get_path(ph[0]).is_file() else b""
+    planned = plan_guided_shots(corrected, f"{prod_desc}\nUser confirmed product type: {corrected}", raw) if raw else {
+        "product_type": corrected,
+        "shots": [
+            {"angle": "top", "instruction": "Click the Top View (straight above)"},
+            {"angle": "right", "instruction": "Click the Right Side View"},
+            {"angle": "left", "instruction": "Click the Left Side View"},
+            {"angle": "back", "instruction": "Click the Back View"},
+        ],
+    }
+    shots = planned["shots"]
+    req = shots[0]["instruction"]
+    with db() as c:
+        c.execute(
+            """UPDATE voxora_v2.capture_sessions
+               SET detected_type=%s, shot_plan=%s, shot_index=0, requested_shot=%s, session_state='awaiting_shot'
+               WHERE token=%s""",
+            (corrected, Jsonb(shots), req, token),
+        )
+    return {
+        "session_state": "awaiting_shot",
+        "product_type": corrected,
+        "shot_plan": shots,
+        "shot_index": 0,
+        "requested_shot": req,
     }
 
 
@@ -561,7 +635,7 @@ async def upload_guided_shot(token: str, file: UploadFile = File()):
     if not raw or len(raw) > 25 * 1024 * 1024:
         raise HTTPException(400, "Photo must be under 25 MB.")
 
-    # Step 1: First photo — understand the product and build the angle checklist
+    # Step 1: First photo — understand the product and ask user to confirm its type
     if not shot_plan:
         _save_photo(uid, pid, raw, file.filename or "front.jpg", "front", 0.0, 15.0)
         planned = plan_guided_shots(name, desc, raw)
@@ -570,13 +644,14 @@ async def upload_guided_shot(token: str, file: UploadFile = File()):
         with db() as c:
             cnt = c.execute(
                 """UPDATE voxora_v2.capture_sessions
-                   SET shot_plan=%s, shot_index=0, requested_shot=%s, session_state='awaiting_shot', captured_count=captured_count+1
+                   SET detected_type=%s, shot_plan=%s, shot_index=0, requested_shot=%s, session_state='confirming_type', captured_count=captured_count+1
                    WHERE token=%s RETURNING captured_count""",
-                (Jsonb(shots), first_inst, token),
+                (planned["product_type"], Jsonb(shots), first_inst, token),
             ).fetchone()
         return {
             "accepted": True,
-            "feedback": f"Identified: {planned['product_type']}. Now follow each direction.",
+            "confirm_type": True,
+            "feedback": f"Is this a {planned['product_type']}?",
             "product_type": planned["product_type"],
             "shot_plan": shots,
             "shot_index": 0,

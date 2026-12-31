@@ -135,6 +135,7 @@ def init_schema() -> None:
         c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS session_state text NOT NULL DEFAULT 'awaiting_shot'")
         c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS shot_plan jsonb")
         c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS shot_index int NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE voxora_v2.capture_sessions ADD COLUMN IF NOT EXISTS detected_type text")
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.product_builder_state (
                 product_id uuid PRIMARY KEY REFERENCES voxora_v2.products(id) ON DELETE CASCADE,
