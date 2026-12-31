@@ -157,10 +157,11 @@ def plan_guided_shots(name: str, description: str, image_bytes: bytes) -> dict[s
     b64 = base64.b64encode(image_bytes).decode("ascii")
     prompt = (
         f"Product name: {name}\nNotes: {description}\n"
-        "Look at this first photo and identify what the product actually is (e.g. Stud Earring, Ring, Bottle, Watch, Box).\n"
-        "Then choose 4 to 5 simple, clear camera directions for the remaining angles needed to understand its full 3D shape.\n"
+        "Look at this first photo and identify what the product actually is (e.g. Stud Earring, Jewellery Set, Brooch, Ring, Bottle, Watch).\n"
+        "Then choose 3 to 4 easy, natural camera angles a shopkeeper can take while the item (or set) rests on a table.\n"
+        "IMPORTANT: If it is a pair or multi-piece set, or a flat item like a brooch/necklace, do NOT ask for impossible strict 90-degree edge views—ask for gentle angled views (e.g. 'Tilt slightly from the left so all pieces are visible', 'Tilt slightly from the right', 'Close-up of the front detail', 'Back view showing clasp/post').\n"
         "Each shot MUST use one of these angle keys: top, right, left, back, other.\n"
-        "Keep each instruction short and direct, starting with 'Click the ...' (e.g., 'Click the Top View (straight above)').\n"
+        "Keep each instruction short and practical.\n"
         'Return ONLY valid JSON: {"product_type": string, "shots": [{"angle": "top"|"right"|"left"|"back"|"other", "instruction": string}]}'
     )
     try:
@@ -205,9 +206,9 @@ def verify_guided_shot(
     prompt = (
         f"Product: {name}\n"
         f"Requested direction: {expected_instruction} (angle: {expected_angle})\n"
-        "Look at the photo the user just took. Does this photo clearly show the requested view/angle and is the product visible and reasonably clear?\n"
-        "Be practical (slight tilt is okay as long as it is genuinely that view, e.g., top vs side vs back). Reject if it is clearly the wrong side/angle, too blurry, or the product is not visible.\n"
-        'If it does NOT match, give a friendly 1-sentence correction telling them what looks wrong and asking them to take the requested view.\n'
+        "Look at the photo the user just took. Is the product visible, in focus enough to see details, and taken from roughly the requested angle (tilted 25-45° so pieces remain visible is COMPLETELY FINE)?\n"
+        "Be generous and practical: ONLY reject if the product is missing, very blurry, or clearly the completely wrong side (e.g. front when back clasp was requested).\n"
+        'If it does NOT match, give a friendly 1-sentence tip.\n'
         'Return ONLY valid JSON: {"matches": boolean, "feedback": string}'
     )
     try:

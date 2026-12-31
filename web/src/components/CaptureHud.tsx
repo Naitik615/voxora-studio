@@ -36,6 +36,48 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
   const [customType, setCustomType] = useState('');
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  async function skipCurrentShot() {
+    if (uploadingRef.current) return;
+    setErrorMsg('');
+    try {
+      const res = await fetch(apiUrl(`/capture/${token}/skip-shot`), { method: 'POST' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const completed = Boolean(data.completed);
+      setFeedbackOk(true);
+      setFeedbackMsg(completed ? 'Scan finished!' : 'Skipped to next angle.');
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: completed ? 'completed' : 'active',
+              session_state: completed ? 'completed' : 'awaiting_shot',
+              shot_plan: data.shot_plan ?? prev.shot_plan,
+              shot_index: data.shot_index ?? prev.shot_index,
+              requested_shot: data.requested_shot || '',
+            }
+          : prev,
+      );
+    } catch {
+      setErrorMsg('Could not skip angle.');
+    }
+  }
+
+  async function finishNow() {
+    if (uploadingRef.current) return;
+    setErrorMsg('');
+    try {
+      const res = await fetch(apiUrl(`/capture/${token}/finish`), { method: 'POST' });
+      if (!res.ok) return;
+      stopCamera();
+      setSession((prev) =>
+        prev ? { ...prev, status: 'completed', session_state: 'completed', requested_shot: '' } : prev,
+      );
+    } catch {
+      setErrorMsg('Could not finish scan.');
+    }
+  }
+
   function stopCamera() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
@@ -374,7 +416,7 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
         )}
         {errorMsg && <div style={{ color: '#fca5a5', textAlign: 'center', fontSize: 13 }}>{errorMsg}</div>}
 
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
           {!cameraActive ? (
             <button className="primary" onClick={startCamera}>
               Enable Camera
@@ -382,6 +424,16 @@ export function CaptureHud({ token, onExit }: { token: string; onExit?: () => vo
           ) : (
             <button className="primary" onClick={snapShot}>
               Capture
+            </button>
+          )}
+          {totalSteps > 0 && (
+            <button className="secondary" onClick={() => void skipCurrentShot()}>
+              Skip Angle
+            </button>
+          )}
+          {(session?.captured_count || 0) >= 2 && (
+            <button className="secondary" onClick={() => void finishNow()}>
+              Finish Scan
             </button>
           )}
         </div>

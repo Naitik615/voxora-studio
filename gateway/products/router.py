@@ -717,6 +717,52 @@ async def upload_guided_shot(token: str, file: UploadFile = File()):
     }
 
 
+@router.post("/capture/{token}/skip-shot")
+def skip_guided_shot(token: str):
+    with db() as c:
+        row = c.execute(
+            """SELECT shot_plan, shot_index, captured_count
+               FROM voxora_v2.capture_sessions
+               WHERE token=%s AND expires_at>now() AND status='active'""",
+            (token,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Capture session expired.")
+        shot_plan = row[0] or []
+        next_idx = int(row[1] or 0) + 1
+        done = next_idx >= len(shot_plan)
+        next_inst = "" if done else shot_plan[next_idx]["instruction"]
+        c.execute(
+            """UPDATE voxora_v2.capture_sessions
+               SET shot_index=%s, requested_shot=%s,
+                   session_state=%s, status=%s
+               WHERE token=%s""",
+            (next_idx, next_inst, "completed" if done else "awaiting_shot", "completed" if done else "active", token),
+        )
+    return {
+        "shot_plan": shot_plan,
+        "shot_index": next_idx,
+        "requested_shot": next_inst,
+        "completed": done,
+        "captured_count": row[2],
+    }
+
+
+@router.post("/capture/{token}/finish")
+def finish_guided_capture(token: str):
+    with db() as c:
+        row = c.execute(
+            """UPDATE voxora_v2.capture_sessions
+               SET status='completed', session_state='completed', requested_shot=''
+               WHERE token=%s AND expires_at>now() AND captured_count>=1
+               RETURNING captured_count""",
+            (token,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(409, "Capture at least 1 photo first.")
+    return {"completed": True, "captured_count": row[0]}
+
+
 @router.post("/capture/{token}/plan")
 async def plan_capture_session(token: str, file: UploadFile = File()):
     """Analyze Shot #1 with Vision AI and return a dynamic product-specific shot plan."""
