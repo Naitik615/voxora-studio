@@ -37,6 +37,7 @@ export function ProductionDesk(){
   const [models, setModels] = useState<AdminModelRequest[]>([]);
   const [modelBusy, setModelBusy] = useState('');
   const [modelMsg, setModelMsg] = useState('');
+  const [modelVersion, setModelVersion] = useState(0);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [userBusy, setUserBusy] = useState('');
   const [selected,select]=useState('');
@@ -66,6 +67,7 @@ export function ProductionDesk(){
         body: form,
       });
       setModelMsg(res.emailed ? '3D model uploaded and customer notified by email.' : '3D model uploaded.');
+      setModelVersion((v) => v + 1);
       await refresh();
     } catch (e) { setError(String(e)); }
     finally { setModelBusy(''); }
@@ -125,6 +127,15 @@ export function ProductionDesk(){
                 />
               </label>
             </div>
+            {m.has_model && (
+              <div style={{ marginTop: 12, maxWidth: 360 }}>
+                <ModelViewer
+                  productId={m.id}
+                  source={apiUrl(`/production/models/${m.id}/model`)}
+                  refreshKey={modelVersion}
+                />
+              </div>
+            )}
             {m.photos.length > 0 && (
               <div className="photos" style={{ marginTop: 10 }}>
                 {m.photos.map(ph => (

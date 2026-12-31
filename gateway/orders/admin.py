@@ -152,6 +152,21 @@ def download_model_photo(pid: UUID, photo_id: UUID, _uid: UUID = Depends(operato
     return FileResponse(path, filename=row[1])
 
 
+@router.get("/models/{pid}/model")
+def download_admin_model(pid: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            "SELECT storage_key FROM voxora_v2.product_models WHERE product_id=%s",
+            (pid,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Model not found.")
+    path = storage.get_path(row[0])
+    if not path.is_file():
+        raise HTTPException(404, "Model file not found.")
+    return FileResponse(path, media_type="model/gltf-binary", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/models/{pid}/upload")
 async def upload_crafted_model(pid: UUID, file: UploadFile, _uid: UUID = Depends(operator)):
     fname = (file.filename or "").lower()

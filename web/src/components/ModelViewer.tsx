@@ -28,7 +28,7 @@ export function ModelViewer({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(compact ? '#181426' : '#f4f5f9');
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 100);
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.005, 100);
     camera.position.set(2.2, 1.4, 2.8);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -47,6 +47,8 @@ export function ModelViewer({
     controls.enableDamping = true;
     controls.autoRotate = !dots;
     controls.autoRotateSpeed = 1.4;
+    controls.minDistance = 0.6;
+    controls.maxDistance = 10;
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.9));
     scene.add(new THREE.HemisphereLight(0xffffff, 0xd8dce8, 0.7));
@@ -62,11 +64,17 @@ export function ModelViewer({
       if (box.isEmpty()) return;
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z, 0.2);
-      obj.position.sub(center);
-      const dist = maxDim * 1.8;
-      camera.position.set(dist * 0.75, dist * 0.48, dist);
+      const maxDim = Math.max(size.x, size.y, size.z, 1e-4);
+      const norm = 2.0 / maxDim;
+      obj.scale.multiplyScalar(norm);
+      obj.position.sub(center.multiplyScalar(norm));
+      camera.position.set(2.1, 1.35, 2.8);
+      camera.near = 0.005;
+      camera.far = 100;
+      camera.updateProjectionMatrix();
       controls.target.set(0, 0, 0);
+      controls.minDistance = 0.55;
+      controls.maxDistance = 10;
       controls.update();
     }
 
