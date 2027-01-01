@@ -25,7 +25,7 @@ def planning_input(order):
     context["has_model"] = bool(order.get("model"))
     # Supply indexed contact sheets, never customer filenames or storage paths.
     content = [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]
-    if order.get("folder"):
+    if order.get("folder") and not order.get("model"):
         from PIL import ImageDraw
 
         for offset in range(0, len(order["photos"]), 12):
@@ -74,7 +74,7 @@ def direction(order, feedback="", content=None):
         'Return JSON {"shots":[{"photo":0,"source":"scene","keyframe":"...","cast":"...","prompt":"..."}]}. '
         "The storyboard is immutable. Never invent, merge, reorder, omit or reinterpret a scene, product or action. "
         "When a GLB exists use model for EVERY isolated product shot and scene for any human handling the product. "
-        "One per scene, in order. Inspect the numbered photos. photo is the closest product identity reference. "
+        "One per scene, in order. When has_model is true, use the approved product description and storyboard. The runtime renders the supplied GLB. Otherwise inspect numbered photos. photo indexes the available photo metadata only. "
         "source=photo ONLY if the actual image already shows the exact opening composition. "
         "Use source=scene for people, actions, locations and missing compositions. Use source=model only for isolated "
         "product hero turns with a GLB. keyframe describes the complete photorealistic FIRST frame in English, "
@@ -183,7 +183,7 @@ def payload(order, plan):
         zip(order["storyboard"]["scenes"], plan, strict=True)
     ):
         key = f"ref{shot['photo']}"
-        if key not in refs:
+        if not order.get("model") and key not in refs:
             with Image.open(
                 storage.get_path(f"{order['folder']}/photo-{shot['photo']}")
             ) as src:
@@ -333,6 +333,8 @@ def notebook(data, colab):
         f"{hw['reason']} Target {hw['sizes'][0][0]} × {hw['sizes'][0][1]}, {hw['fps']} fps before interpolation. "
         "Use a matching CUDA PyTorch runtime with FFmpeg. Run in order. Review references and prompts before loading Wan. "
         "Review the generated first frames before rendering. Compare each scene to the approved board. GLB-only shots render directly in Blender. For an external GLB place model.glb there. Provide mix.wav or the listed cue recordings for audio. "
+        "GLB input replaces product photo inputs. Generated human interactions can alter the product. "
+        "Blender product shots currently support a studio background and basic camera paths, so scene previews require approval. "
         "Keep the notebook private. Save takes before terminating your runtime.",
         "markdown",
     )
@@ -467,7 +469,9 @@ def check_pair(data, files):
         available.add(scene + "_end" + part)
     if totals != expected:
         raise ValueError("Shot timings differ from the approved storyboard")
-    for plan in data["plan"]:
+    if data["model"] and data["refs"]:
+        raise ValueError("Model notebooks must not embed product photographs.")
+    for plan in [] if data["model"] else data["plan"]:
         image = data["refs"][f"ref{plan['photo']}"]
         with Image.open(io.BytesIO(base64.b64decode(image, validate=True))) as src:
             src.verify()
@@ -556,6 +560,10 @@ def reviewed_notebooks(order, limit=4):
     """Never execute model-generated Python or publish an unreviewed repair."""
     from fastapi import HTTPException
 
+    if not order.get("model"):
+        raise ValueError(
+            "Approve and attach the product GLB before generating these notebooks."
+        )
     content = planning_input(order)
     plan = None
     feedback = ""

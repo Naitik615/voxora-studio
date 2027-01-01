@@ -6,20 +6,24 @@ from IPython.display import display
 def make_frames():
     painter = None
     cast = {}
-    mesh = None
     for i, plan in enumerate(data["plan"], 1):
         name = f"scene{i:02}.jpg"
         source = plan["source"]
         actor = plan["cast"]
-        product = Image.open(f"ref{plan['photo']}.jpg").convert("RGB")
-        if data["model"] and source == "scene":
-            if mesh is None:
-                mesh = FRAME_TOOLS["model"]()
-                print(
-                    "Submitted model reference for generated interactions. Inspect for changes."
+        if data["model"]:
+            product = Image.new("RGB", (720, 1280), "#777777")
+            if source == "photo":
+                raise ValueError(
+                    "Photo routing is disabled when the submitted GLB is present."
                 )
-                display(ImageOps.contain(mesh, (225, 400)))
-            product = mesh
+            if source == "scene":
+                product = FRAME_TOOLS["model"](board["scenes"][i - 1])
+                print(
+                    "GLB reference for this interaction. Generated frames still need visual review."
+                )
+                display(ImageOps.contain(product, (225, 400)))
+        else:
+            product = Image.open(f"ref{plan['photo']}.jpg").convert("RGB")
         stamp = Path(name + ".sha256")
         if (
             source == "model"

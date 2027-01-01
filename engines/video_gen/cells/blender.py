@@ -29,7 +29,9 @@ for pos,power in [((-3,-3,4),420),((2,2,3),620),((3,-2,1),160)]:
     light.data.size=radius*3
     light.rotation_euler=(center-light.location).to_track_quat('-Z','Y').to_euler()
 sc.render.engine='CYCLES'
-sc.cycles.samples=24
+sc.render.fps=30
+sc.cycles.samples=64
+sc.cycles.use_denoising=True
 sc.render.resolution_x=720
 sc.render.resolution_y=1280
 sc.render.resolution_percentage=100
@@ -165,8 +167,9 @@ def hero(scene=None, start=0, count=1, output=None):
 
 def render_model(index):
     key, _, seconds, *_ = shots[index]
-    path = cache / f"{key}-glb-{data['lock'][:20]}.mp4"
+    path = cache / f"{key}-glb-v2-{data['lock'][:20]}.mp4"
     report = path.with_suffix(".sha256")
+    verify_lock()
     cached = (
         path.is_file() and report.is_file() and file_digest(path) == report.read_text()
     )

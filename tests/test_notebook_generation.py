@@ -52,8 +52,11 @@ class GeneratorTests(unittest.TestCase):
                 return_value=(json.dumps(dict(shots=shots)), "vision"),
             ) as model:
                 plan, _ = gen.direction(order)
-                self.assertEqual(
-                    model.call_args.args[1][0]["content"][1]["type"], "image_url"
+                self.assertFalse(
+                    any(
+                        item["type"] == "image_url"
+                        for item in model.call_args.args[1][0]["content"]
+                    )
                 )
             data = gen.payload(order, plan)
             self.assertEqual([s[2] for s in data["shots"]], [3, 3, 2])
@@ -260,6 +263,8 @@ class ReviewTests(unittest.TestCase):
                 ns["verify_cut"]()
 
     def test_repair_then_fresh_review(self):
+        self.order["model"] = True
+        Path(self.tmp, "model.glb").write_bytes(b"fixture")
         answers = [dict(shots=[self.first]), self.reject, self.passed]
         with patch.object(
             gen,
@@ -272,12 +277,14 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(data["plan"][0]["source"], "scene")
         for blob in outputs.values():
             self.assertIn(b"StableDiffusionXLPipeline", blob)
-            self.assertNotIn(b"import bpy", blob)
+            self.assertIn(b"import bpy", blob)
         self.assertIn(
             "Runner holding bottle", call.call_args.args[1][0]["content"][-1]["text"]
         )
 
     def test_never_publish_on_repeated_rejection(self):
+        self.order["model"] = True
+        Path(self.tmp, "model.glb").write_bytes(b"fixture")
         answers = [dict(shots=[self.first]), self.reject, self.reject]
         with patch.object(
             gen,
@@ -288,6 +295,8 @@ class ReviewTests(unittest.TestCase):
                 gen.reviewed_notebooks(self.order, limit=2)
 
     def test_invalid_selection_then_replan(self):
+        self.order["model"] = True
+        Path(self.tmp, "model.glb").write_bytes(b"fixture")
         answers = [
             dict(shots=[dict(self.first, photo=100)]),
             dict(shots=[self.first]),
@@ -304,3 +313,50 @@ class ReviewTests(unittest.TestCase):
         outputs["jupyter"] = outputs["colab"]
         with self.assertRaisesRegex(ValueError, "Jupyter"):
             gen.check_pair(data, outputs)
+
+
+class ModelOnlyTests(unittest.TestCase):
+    def test_model_notebook_excludes_photos_and_compiles(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                gen.storage, "get_path", side_effect=lambda key: Path(tmp) / key
+            ),
+        ):
+            Path(tmp, "model.glb").write_bytes(b"fixture")
+            order = dict(
+                folder="",
+                model=True,
+                photos=[dict(angle="front")],
+                product={"name": "ring"},
+                storyboard={
+                    "scenes": [
+                        dict(
+                            seconds=2,
+                            visual="Ring hero",
+                            camera="Orbit",
+                            product_role="isolated",
+                        )
+                    ]
+                },
+            )
+            # No photo files exist, so embedding or opening one here fails.
+            order["folder"] = "."
+            plan = gen.validate_plan(
+                order,
+                {"shots": [dict(photo=0, source="model", prompt="invented direction")]},
+            )
+            data = gen.payload(order, plan)
+            self.assertEqual(data["refs"], {})
+            self.assertEqual(data["plan"][0]["keyframe"], "Ring hero")
+            files = {k: gen.notebook(data, k == "colab") for k in ("colab", "jupyter")}
+            gen.check_pair(data, files)
+            data["refs"] = {"ref0": "AAAA"}
+            with self.assertRaisesRegex(ValueError, "photographs"):
+                gen.check_pair(data, files)
+
+    def test_missing_model_fails_before_paid_review(self):
+        with patch.object(gen, "planning_input") as planner:
+            with self.assertRaisesRegex(ValueError, "GLB"):
+                gen.reviewed_notebooks({"model": False})
+            planner.assert_not_called()
