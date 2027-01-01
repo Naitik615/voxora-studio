@@ -86,9 +86,11 @@ function ProductCard({
         <h3>{product.name}</h3>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <span className="tier-pill">{product.confirmed ? 'Confirmed' : product.status.replaceAll('_', ' ')}</span>
-          <button className="text-btn" onClick={deleteProduct} title="Delete product">
-            Delete
-          </button>
+          {product.status !== 'model_ready' && !product.confirmed && (
+            <button className="text-btn" onClick={deleteProduct} title="Delete product">
+              Delete
+            </button>
+          )}
         </div>
       </div>
       <p>{product.description}</p>
@@ -436,8 +438,8 @@ export function ProductsView({
               </button>
             </div>
             <p style={{ marginTop: 0 }}>
-              Every account includes <strong>1 free product slot</strong>. You currently have{' '}
-              <strong>{slots?.used_slots ?? products.length}</strong> of <strong>{slots?.product_slots ?? 1}</strong> slot(s) used.
+              Every account includes <strong>3 free product slots</strong>. You currently have{' '}
+              <strong>{slots?.used_slots ?? products.length}</strong> of <strong>{slots?.product_slots ?? 3}</strong> slots used.
             </p>
             <p className="hint" style={{ marginTop: 0 }}>
               Unlock 1 additional product slot for <strong>₹{slots?.slot_price_inr ?? 50}</strong> to add another product.

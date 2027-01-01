@@ -460,5 +460,5 @@ def me(uid: UUID = Depends(session_user)):
         "email_verified": row[2],
         "full_name": row[3] or "",
         "approved": bool(row[4]) or _is_operator(uid),
-        "product_slots": int(row[5] or 1),
+        "product_slots": int(row[5] or 3),
     }

@@ -32,7 +32,7 @@ def init_schema() -> None:
                 tier text NOT NULL DEFAULT 'standard',
                 email_verified boolean NOT NULL DEFAULT false,
                 approved boolean NOT NULL DEFAULT false,
-                product_slots int NOT NULL DEFAULT 1,
+                product_slots int NOT NULL DEFAULT 3,
                 created_at timestamptz NOT NULL DEFAULT now()
             )"""
         )
@@ -40,7 +40,9 @@ def init_schema() -> None:
         c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS full_name text NOT NULL DEFAULT ''")
         c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS approved boolean NOT NULL DEFAULT true")
         c.execute("ALTER TABLE voxora_v2.users ALTER COLUMN approved SET DEFAULT false")
-        c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS product_slots int NOT NULL DEFAULT 1")
+        c.execute("ALTER TABLE voxora_v2.users ADD COLUMN IF NOT EXISTS product_slots int NOT NULL DEFAULT 3")
+        c.execute("ALTER TABLE voxora_v2.users ALTER COLUMN product_slots SET DEFAULT 3")
+        c.execute("UPDATE voxora_v2.users SET product_slots = 3 WHERE product_slots < 3")
         c.execute(
             """CREATE TABLE IF NOT EXISTS voxora_v2.product_slot_orders (
                 id uuid PRIMARY KEY,

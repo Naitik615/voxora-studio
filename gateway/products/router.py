@@ -91,7 +91,7 @@ class SlotPaymentProof(BaseModel):
 
 def _slot_summary(c, uid: UUID) -> dict:
     row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s", (uid,)).fetchone()
-    slots = int(row[0] if row and row[0] is not None else 1)
+    slots = int(row[0] if row and row[0] is not None else 3)
     used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
     return {
         "product_slots": slots,
@@ -199,7 +199,7 @@ def create_product(body: ProductIn, uid: UUID = Depends(current_user)):
     pid = uuid4()
     with db() as c:
         row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s FOR UPDATE", (uid,)).fetchone()
-        slots = int(row[0] if row and row[0] is not None else 1)
+        slots = int(row[0] if row and row[0] is not None else 3)
         used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
         if used >= slots:
             raise HTTPException(
@@ -227,10 +227,16 @@ def update_product(pid: UUID, body: ProductIn, uid: UUID = Depends(current_user)
 @router.delete("/products/{pid}")
 def delete_product(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
-        _require_product(c, pid, uid)
-        if c.execute("""SELECT 1 FROM voxora_v2.projects p JOIN voxora_v2.production_orders o
-                ON o.project_id=p.id WHERE p.product_id=%s AND o.state NOT IN ('failed','quoted')""",(pid,)).fetchone():
-            raise HTTPException(409, "This product belongs to a submitted project.")
+        prod = _require_product(c, pid, uid)
+        has_model = (
+            prod[3] in ("model_ready", "confirmed")
+            or prod[4]
+            or c.execute("SELECT 1 FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone() is not None
+        )
+        if has_model:
+            raise HTTPException(409, "Products with a delivered 3D model cannot be deleted.")
+        if c.execute("SELECT 1 FROM voxora_v2.projects WHERE product_id=%s", (pid,)).fetchone():
+            raise HTTPException(409, "Products used in a project cannot be deleted.")
         c.execute("DELETE FROM voxora_v2.products WHERE id=%s", (pid,))
     return {"ok": True}
 
