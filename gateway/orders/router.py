@@ -11,7 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 from typing import Literal
 from datetime import datetime, timezone
 
@@ -262,6 +262,55 @@ def accept_preview(pid: UUID, uid: UUID = Depends(current_user)):
             (pid,),
         )
     return {"state": "awaiting_payment"}
+
+
+@router.get("/projects/{pid}/upi-info")
+def order_upi_info(pid: UUID, uid: UUID = Depends(current_user)):
+    from gateway.products.router import build_upi_uri
+
+    with db() as c:
+        require_project(c, pid, uid)
+        row = _order_row(c, pid)
+        if not row or row[0] not in ("awaiting_payment", "payment_verifying"):
+            raise HTTPException(409, "Accept the preview first.")
+    upi_id, upi_name, uri = build_upi_uri(row[1], f"Voxora Order {str(pid)[:8]}")
+    return {
+        "upi_id": upi_id,
+        "upi_name": upi_name,
+        "upi_uri": uri,
+        "amount_paise": row[1],
+        "amount_inr": round(row[1] / 100, 2),
+        "state": row[0],
+        "pending_utr": row[8] if row[0] == "payment_verifying" else None,
+    }
+
+
+class OrderUpiIn(BaseModel):
+    utr: str = Field(min_length=6, max_length=40)
+
+
+@router.post("/projects/{pid}/upi-submit")
+def submit_order_upi(pid: UUID, body: OrderUpiIn, uid: UUID = Depends(current_user)):
+    import re
+
+    utr = body.utr.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{6,40}", utr):
+        raise HTTPException(400, "Enter a valid UPI UTR / Transaction ID (letters & numbers only).")
+    with db() as c:
+        require_project(c, pid, uid)
+        row = _order_row(c, pid)
+        if not row or row[0] != "awaiting_payment":
+            raise HTTPException(409, "Order is not awaiting payment.")
+        if c.execute(
+            "SELECT 1 FROM voxora_v2.production_orders WHERE payment_ref=%s AND state IN ('payment_verifying','paid')",
+            (utr,),
+        ).fetchone():
+            raise HTTPException(409, "This UTR has already been submitted.")
+        c.execute(
+            "UPDATE voxora_v2.production_orders SET state='payment_verifying', payment_ref=%s, updated_at=now() WHERE project_id=%s",
+            (utr, pid),
+        )
+    return {"state": "payment_verifying", "pending_utr": utr}
 
 
 @router.post("/projects/{pid}/test-pay")

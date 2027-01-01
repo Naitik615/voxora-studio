@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { api, apiUrl, jsonReq } from '../api';
 import type { Me, Order, Quality, Photo, Product, Project, StoryState } from '../types';
 import { StoryboardAnimator, type AnimFrame } from './StoryboardAnimator';
@@ -261,6 +262,42 @@ export function StudioView({
       setOrder(await api<Order>(`/projects/${project.id}/order`));
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Order action failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const [orderUpi, setOrderUpi] = useState<{ upi_id: string; upi_uri: string; qr: string; pending_utr?: string | null } | null>(null);
+  const [orderUtr, setOrderUtr] = useState('');
+
+  useEffect(() => {
+    if (!order || !['awaiting_payment', 'payment_verifying'].includes(order.state)) {
+      setOrderUpi(null);
+      return;
+    }
+    let alive = true;
+    api<{ upi_id: string; upi_uri: string; pending_utr?: string | null }>(`/projects/${project.id}/upi-info`)
+      .then(async (info) => {
+        if (!alive) return;
+        const qr = await QRCode.toDataURL(info.upi_uri, { width: 170, margin: 1 });
+        if (alive) setOrderUpi({ upi_id: info.upi_id, upi_uri: info.upi_uri, qr, pending_utr: info.pending_utr });
+      })
+      .catch(() => {
+        if (alive) setOrderUpi(null);
+      });
+    return () => { alive = false; };
+  }, [order?.state, project.id]);
+
+  async function submitOrderUpi() {
+    if (!orderUtr.trim() || busy) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await api(`/projects/${project.id}/upi-submit`, jsonReq({ utr: orderUtr }));
+      setOrderUtr('');
+      setOrder(await api<Order>(`/projects/${project.id}/order`));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not submit UTR');
     } finally {
       setBusy(false);
     }
@@ -684,7 +721,7 @@ export function StudioView({
                         <p style={{ color: '#c62828' }}>{order.issue}</p>
                       </div>
                     )}
-                    {['review', 'awaiting_payment', 'paid'].includes(order.state) && (
+                    {['review', 'awaiting_payment', 'payment_verifying', 'paid'].includes(order.state) && (
                       <div>
                         <video className="video-box" controls src={apiUrl(`/projects/${project.id}/preview`)} />
                         {order.state === 'review' && (
@@ -694,17 +731,56 @@ export function StudioView({
                         )}
                       </div>
                     )}
+                    {order.state === 'payment_verifying' && (
+                      <div className="profile" style={{ marginTop: 12 }}>
+                        <strong>UPI Payment Submitted · Verification Pending</strong>
+                        <p style={{ margin: '6px 0 0' }}>
+                          {orderUpi?.pending_utr ? <>UTR: <code>{orderUpi.pending_utr}</code>. </> : null}
+                          Once verified, your clean 1080p video download will unlock automatically and we&apos;ll email you.
+                        </p>
+                      </div>
+                    )}
                     {order.state === 'awaiting_payment' && (
-                      <div className="controls">
-                        <strong>Amount Due: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</strong>
-                        {order.test_mode ? (
-                          <button className="primary" onClick={() => orderAction('test-pay')}>
-                            Simulate Payment (Test Mode)
-                          </button>
-                        ) : (
-                          <button className="primary" disabled={busy} onClick={payLive}>
-                            Pay Securely with Razorpay
-                          </button>
+                      <div style={{ marginTop: 12 }}>
+                        <div className="controls" style={{ marginBottom: 10 }}>
+                          <strong>Amount Due: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</strong>
+                          {order.test_mode ? (
+                            <button className="secondary" onClick={() => orderAction('test-pay')}>
+                              Simulate Payment (Test Mode)
+                            </button>
+                          ) : (
+                            !orderUpi && (
+                              <button className="primary" disabled={busy} onClick={payLive}>
+                                Pay Securely with Razorpay
+                              </button>
+                            )
+                          )}
+                        </div>
+                        {orderUpi && (
+                          <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', padding: 14, borderRadius: 12, background: '#f8fafc', border: '1px solid var(--border)' }}>
+                            <img src={orderUpi.qr} alt="Scan UPI QR to pay" style={{ width: 150, height: 150, borderRadius: 8 }} />
+                            <div style={{ flex: 1, minWidth: 200 }}>
+                              <strong>Scan &amp; Pay ₹{((order.amount_paise || 0) / 100).toFixed(2)} via UPI (0% fee)</strong>
+                              <div className="hint" style={{ marginTop: 4 }}>UPI ID: <code>{orderUpi.upi_id}</code></div>
+                              <label style={{ marginTop: 10 }}>
+                                Enter 12-digit UTR / Transaction ID
+                                <input
+                                  disabled={busy}
+                                  value={orderUtr}
+                                  onChange={(e) => setOrderUtr(e.target.value)}
+                                  placeholder="e.g. 402312345678"
+                                />
+                              </label>
+                              <button
+                                className="primary"
+                                style={{ marginTop: 8 }}
+                                disabled={busy || orderUtr.trim().length < 6}
+                                onClick={() => void submitOrderUpi()}
+                              >
+                                {busy ? 'Submitting…' : 'Submit UTR for Approval'}
+                              </button>
+                            </div>
+                          </div>
                         )}
                       </div>
                     )}

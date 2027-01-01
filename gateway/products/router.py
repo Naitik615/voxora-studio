@@ -23,6 +23,22 @@ from gateway.core.db import db
 SLOT_PRICE_PAISE = 5000
 SLOT_PRICE_INR = 50
 
+
+def _upi_config() -> tuple[str, str]:
+    upi_id = setting("VOXORA_UPI_ID").strip()
+    if not upi_id:
+        raise HTTPException(503, "UPI payments are not configured yet (set VOXORA_UPI_ID).")
+    return upi_id, (setting("VOXORA_UPI_NAME", "Voxora Studio").strip() or "Voxora Studio")
+
+
+def build_upi_uri(amount_paise: int, note: str) -> tuple[str, str, str]:
+    from urllib.parse import quote
+
+    upi_id, upi_name = _upi_config()
+    amount_str = f"{amount_paise / 100:.2f}"
+    uri = f"upi://pay?pa={quote(upi_id)}&pn={quote(upi_name)}&am={amount_str}&cu=INR&tn={quote(note[:50])}"
+    return upi_id, upi_name, uri
+
 router = APIRouter(prefix="/api", tags=["products"])
 
 VALID_ANGLES = ("front", "back", "left", "right", "top", "other")
@@ -89,16 +105,26 @@ class SlotPaymentProof(BaseModel):
     razorpay_signature: str
 
 
+class UpiSubmitIn(BaseModel):
+    utr: str = Field(min_length=6, max_length=40)
+
+
 def _slot_summary(c, uid: UUID) -> dict:
     row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s", (uid,)).fetchone()
     slots = int(row[0] if row and row[0] is not None else 3)
     used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
+    pending = c.execute(
+        "SELECT payment_ref FROM voxora_v2.product_slot_orders WHERE user_id=%s AND state='pending_verification' ORDER BY created_at DESC LIMIT 1",
+        (uid,),
+    ).fetchone()
     return {
         "product_slots": slots,
         "used_slots": used,
         "available_slots": max(0, slots - used),
         "slot_price_inr": SLOT_PRICE_INR,
         "slot_price_paise": SLOT_PRICE_PAISE,
+        "pending_utr": pending[0] if pending else None,
+        "upi_configured": bool(setting("VOXORA_UPI_ID").strip()),
         "test_mode": test_mode(),
     }
 
@@ -106,6 +132,47 @@ def _slot_summary(c, uid: UUID) -> dict:
 @router.get("/products/slots")
 def get_product_slots(uid: UUID = Depends(current_user)):
     with db() as c:
+        return _slot_summary(c, uid)
+
+
+@router.get("/products/slots/upi-info")
+def get_slot_upi_info(uid: UUID = Depends(current_user)):
+    upi_id, upi_name, uri = build_upi_uri(SLOT_PRICE_PAISE, "Voxora Extra Product Slot")
+    with db() as c:
+        summary = _slot_summary(c, uid)
+    return {
+        **summary,
+        "upi_id": upi_id,
+        "upi_name": upi_name,
+        "upi_uri": uri,
+    }
+
+
+@router.post("/products/slots/upi-submit")
+def submit_slot_upi(body: UpiSubmitIn, uid: UUID = Depends(current_user)):
+    import re
+
+    utr = body.utr.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{6,40}", utr):
+        raise HTTPException(400, "Enter a valid UPI UTR / Transaction ID (letters & numbers only).")
+    soid = uuid4()
+    with db() as c:
+        if c.execute(
+            "SELECT 1 FROM voxora_v2.product_slot_orders WHERE user_id=%s AND state='pending_verification'",
+            (uid,),
+        ).fetchone():
+            raise HTTPException(409, "You already have a slot payment pending verification.")
+        if c.execute(
+            "SELECT 1 FROM voxora_v2.product_slot_orders WHERE payment_ref=%s AND state IN ('pending_verification','paid')",
+            (utr,),
+        ).fetchone():
+            raise HTTPException(409, "This UTR has already been submitted.")
+        c.execute(
+            """INSERT INTO voxora_v2.product_slot_orders
+               (id, user_id, amount_paise, currency, state, payment_ref)
+               VALUES (%s, %s, %s, 'INR', 'pending_verification', %s)""",
+            (soid, uid, SLOT_PRICE_PAISE, utr),
+        )
         return _slot_summary(c, uid)
 
 

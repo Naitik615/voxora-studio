@@ -96,6 +96,139 @@ def revoke_user(target_uid: UUID, uid: UUID = Depends(operator)):
     return {"approved": False}
 
 
+@router.get("/payments")
+def list_upi_payments(_uid: UUID = Depends(operator)):
+    with db() as c:
+        slot_rows = c.execute(
+            """SELECT s.id, u.email, u.full_name, s.amount_paise, s.state, s.payment_ref, s.updated_at
+               FROM voxora_v2.product_slot_orders s
+               JOIN voxora_v2.users u ON u.id=s.user_id
+               WHERE s.state IN ('pending_verification', 'paid', 'rejected')
+                 AND s.payment_ref IS NOT NULL AND s.payment_ref <> 'LOCAL_TEST'
+               ORDER BY (s.state = 'pending_verification') DESC, s.updated_at DESC
+               LIMIT 100"""
+        ).fetchall()
+        order_rows = c.execute(
+            """SELECT o.project_id, p.name, u.email, u.full_name, o.amount_paise, o.state, o.payment_ref, o.updated_at
+               FROM voxora_v2.production_orders o
+               JOIN voxora_v2.projects p ON p.id=o.project_id
+               JOIN voxora_v2.users u ON u.id=p.user_id
+               WHERE o.state IN ('payment_verifying', 'paid')
+                 AND o.payment_ref IS NOT NULL AND o.payment_ref <> 'LOCAL_TEST'
+               ORDER BY (o.state = 'payment_verifying') DESC, o.updated_at DESC
+               LIMIT 100"""
+        ).fetchall()
+    items = [
+        {
+            "kind": "slot",
+            "id": str(r[0]),
+            "title": "Extra Product Slot",
+            "user_email": r[1],
+            "user_name": r[2] or "",
+            "amount_inr": round(r[3] / 100, 2),
+            "pending": r[4] == "pending_verification",
+            "status": r[4],
+            "utr": r[5] or "",
+            "updated_at": r[6].isoformat(),
+        }
+        for r in slot_rows
+    ] + [
+        {
+            "kind": "order",
+            "id": str(r[0]),
+            "title": f"Video Order · {r[1]}",
+            "user_email": r[2],
+            "user_name": r[3] or "",
+            "amount_inr": round(r[4] / 100, 2),
+            "pending": r[5] == "payment_verifying",
+            "status": r[5],
+            "utr": r[6] or "",
+            "updated_at": r[7].isoformat(),
+        }
+        for r in order_rows
+    ]
+    items.sort(key=lambda x: (not x["pending"], x["updated_at"]), reverse=False)
+    return items
+
+
+@router.post("/payments/slot/{soid}/approve")
+def approve_slot_upi(soid: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            """UPDATE voxora_v2.product_slot_orders
+               SET state='paid', updated_at=now()
+               WHERE id=%s AND state='pending_verification'
+               RETURNING user_id""",
+            (soid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Pending slot payment not found.")
+        owner_uid = row[0]
+        c.execute("UPDATE voxora_v2.users SET product_slots = product_slots + 1 WHERE id=%s", (owner_uid,))
+        u = c.execute("SELECT email, full_name FROM voxora_v2.users WHERE id=%s", (owner_uid,)).fetchone()
+    if u:
+        origin = setting("VOXORA_PUBLIC_URL", "https://voxora-studio-mu.vercel.app").rstrip("/")
+        text, html = build_branded_email(
+            "Product slot unlocked!",
+            u[1] or u[0].split("@")[0],
+            [
+                "Your ₹50 UPI payment has been verified.",
+                "1 extra product slot has been added to your Voxora Studio account.",
+            ],
+            cta_label="Add Your Product",
+            cta_url=f"{origin}/",
+        )
+        send_email(u[0], "Product Slot Unlocked — Voxora", text, html=html)
+    return {"approved": True}
+
+
+@router.post("/payments/slot/{soid}/reject")
+def reject_slot_upi(soid: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            """UPDATE voxora_v2.product_slot_orders
+               SET state='rejected', updated_at=now()
+               WHERE id=%s AND state='pending_verification'
+               RETURNING id""",
+            (soid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Pending slot payment not found.")
+    return {"rejected": True}
+
+
+@router.post("/payments/order/{pid}/approve")
+def approve_order_upi(pid: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            """UPDATE voxora_v2.production_orders
+               SET state='paid', updated_at=now()
+               WHERE project_id=%s AND state='payment_verifying'
+               RETURNING project_id""",
+            (pid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Pending order payment not found.")
+        owner_uid = c.execute("SELECT user_id FROM voxora_v2.projects WHERE id=%s", (pid,)).fetchone()[0]
+    _send_email(owner_uid, pid, "paid")
+    return {"approved": True}
+
+
+@router.post("/payments/order/{pid}/reject")
+def reject_order_upi(pid: UUID, _uid: UUID = Depends(operator)):
+    with db() as c:
+        row = c.execute(
+            """UPDATE voxora_v2.production_orders
+               SET state='awaiting_payment', payment_ref=NULL, updated_at=now()
+               WHERE project_id=%s AND state='payment_verifying'
+               RETURNING project_id""",
+            (pid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Pending order payment not found.")
+    return {"rejected": True}
+
+
 @router.get("/models")
 def list_model_requests(_uid: UUID = Depends(operator)):
     with db() as c:

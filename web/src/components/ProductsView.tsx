@@ -220,6 +220,9 @@ export function ProductsView({
   const [showNew, setShowNew] = useState(false);
   const [showUnlock, setShowUnlock] = useState(false);
   const [slots, setSlots] = useState<ProductSlots | null>(null);
+  const [upiQr, setUpiQr] = useState('');
+  const [upiId, setUpiId] = useState('');
+  const [utr, setUtr] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockErr, setUnlockErr] = useState('');
   const [createErr, setCreateErr] = useState('');
@@ -238,6 +241,36 @@ export function ProductsView({
   }, [loadSlots, products.length]);
 
   const atLimit = slots ? slots.available_slots <= 0 : false;
+
+  async function openUnlockModal() {
+    setUnlockErr('');
+    setUtr('');
+    setShowUnlock(true);
+    try {
+      const info = await api<ProductSlots & { upi_id: string; upi_uri: string }>('/products/slots/upi-info');
+      setSlots(info);
+      setUpiId(info.upi_id);
+      setUpiQr(await QRCode.toDataURL(info.upi_uri, { width: 170, margin: 1 }));
+    } catch {
+      setUpiQr('');
+      setUpiId('');
+    }
+  }
+
+  async function submitSlotUpi() {
+    if (!utr.trim() || unlockBusy) return;
+    setUnlockBusy(true);
+    setUnlockErr('');
+    try {
+      const s = await api<ProductSlots>('/products/slots/upi-submit', jsonReq({ utr }));
+      setSlots(s);
+      setUtr('');
+    } catch (e) {
+      setUnlockErr(e instanceof Error ? e.message : 'Could not submit UTR');
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
 
   async function unlockWithTestPay() {
     setUnlockBusy(true);
@@ -338,8 +371,7 @@ export function ProductsView({
             <button
               className="secondary"
               onClick={() => {
-                setUnlockErr('');
-                setShowUnlock(true);
+                void openUnlockModal();
               }}
             >
               Unlock Slot · ₹{slots?.slot_price_inr ?? 50}
@@ -349,8 +381,7 @@ export function ProductsView({
             className="primary"
             onClick={() => {
               if (atLimit) {
-                setUnlockErr('');
-                setShowUnlock(true);
+                void openUnlockModal();
                 return;
               }
               setCreateErr('');
@@ -444,19 +475,56 @@ export function ProductsView({
             <p className="hint" style={{ marginTop: 0 }}>
               Unlock 1 additional product slot for <strong>₹{slots?.slot_price_inr ?? 50}</strong> to add another product.
             </p>
+            {slots?.pending_utr ? (
+              <div className="profile" style={{ margin: '12px 0' }}>
+                <strong>Payment submitted · Verification pending</strong>
+                <p style={{ margin: '6px 0 0' }}>
+                  UTR: <code>{slots.pending_utr}</code>. An admin will verify and unlock your extra slot shortly.
+                </p>
+              </div>
+            ) : (
+              upiQr && (
+                <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', margin: '12px 0', padding: 12, borderRadius: 12, background: '#f8fafc', border: '1px solid var(--border)' }}>
+                  <img src={upiQr} alt="Scan UPI QR to pay ₹50" style={{ width: 150, height: 150, borderRadius: 8 }} />
+                  <div style={{ flex: 1, minWidth: 190 }}>
+                    <strong>Scan &amp; Pay ₹{slots?.slot_price_inr ?? 50} via UPI (0% fee)</strong>
+                    <div className="hint" style={{ marginTop: 4 }}>UPI ID: <code>{upiId}</code></div>
+                    <label style={{ marginTop: 10 }}>
+                      Enter 12-digit UTR / Transaction ID
+                      <input
+                        disabled={unlockBusy}
+                        value={utr}
+                        onChange={(e) => setUtr(e.target.value)}
+                        placeholder="e.g. 402312345678"
+                      />
+                    </label>
+                    <button
+                      className="primary"
+                      style={{ marginTop: 8 }}
+                      disabled={unlockBusy || utr.trim().length < 6}
+                      onClick={() => void submitSlotUpi()}
+                    >
+                      {unlockBusy ? 'Submitting…' : 'Submit UTR for Approval'}
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
             {unlockErr && <p className="inline-error" role="alert">{unlockErr}</p>}
             <div className="controls" style={{ justifyContent: 'flex-end', marginBottom: 0 }}>
               <button type="button" className="secondary" disabled={unlockBusy} onClick={() => setShowUnlock(false)}>
-                Cancel
+                Close
               </button>
               {slots?.test_mode ? (
-                <button className="primary" disabled={unlockBusy} onClick={unlockWithTestPay}>
-                  {unlockBusy ? 'Unlocking…' : `Simulate ₹${slots?.slot_price_inr ?? 50} Payment`}
+                <button className="secondary" disabled={unlockBusy} onClick={unlockWithTestPay}>
+                  {unlockBusy ? 'Unlocking…' : `Simulate ₹${slots?.slot_price_inr ?? 50} (Test)`}
                 </button>
               ) : (
-                <button className="primary" disabled={unlockBusy} onClick={unlockWithRazorpay}>
-                  {unlockBusy ? 'Opening Checkout…' : `Pay ₹${slots?.slot_price_inr ?? 50} to Unlock`}
-                </button>
+                !upiQr && !slots?.pending_utr && (
+                  <button className="primary" disabled={unlockBusy} onClick={unlockWithRazorpay}>
+                    {unlockBusy ? 'Opening Checkout…' : `Pay ₹${slots?.slot_price_inr ?? 50} with Razorpay`}
+                  </button>
+                )
               )}
             </div>
           </div>

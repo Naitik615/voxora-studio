@@ -18,6 +18,18 @@ type Details = {
 };
 const labels:Record<string,string>={submitted:'Needs review',preparing:'Preparing notebooks',production:'In production',staged:'Private draft',review:'Preview sent',awaiting_payment:'Awaiting payment',paid:'Paid'};
 type AdminUser = { id: string; email: string; full_name: string; email_verified: boolean; approved: boolean; tier: string; created_at: string };
+type AdminPayment = {
+  kind: 'slot' | 'order';
+  id: string;
+  title: string;
+  user_email: string;
+  user_name: string;
+  amount_inr: number;
+  pending: boolean;
+  status: string;
+  utr: string;
+  updated_at: string;
+};
 type AdminModelRequest = {
   id: string;
   name: string;
@@ -32,9 +44,11 @@ type AdminModelRequest = {
 };
 
 export function ProductionDesk(){
-  const [deskTab, setDeskTab] = useState<'requests' | 'models' | 'users'>('requests');
+  const [deskTab, setDeskTab] = useState<'requests' | 'models' | 'payments' | 'users'>('requests');
   const [rows,setRows]=useState<RequestRow[]>([]);
   const [models, setModels] = useState<AdminModelRequest[]>([]);
+  const [payments, setPayments] = useState<AdminPayment[]>([]);
+  const [payBusy, setPayBusy] = useState('');
   const [modelBusy, setModelBusy] = useState('');
   const [modelMsg, setModelMsg] = useState('');
   const [modelVersion, setModelVersion] = useState(0);
@@ -46,12 +60,13 @@ export function ProductionDesk(){
   const [loading,setLoading]=useState(true);
   async function refresh(){
     try{
-      const [reqs, mods, usrs] = await Promise.all([
+      const [reqs, mods, pays, usrs] = await Promise.all([
         api<RequestRow[]>('/production'),
         api<AdminModelRequest[]>('/production/models').catch(() => [] as AdminModelRequest[]),
+        api<AdminPayment[]>('/production/payments').catch(() => [] as AdminPayment[]),
         api<AdminUser[]>('/production/users').catch(() => [] as AdminUser[]),
       ]);
-      setRows(reqs);setModels(mods);setUsers(usrs);setError('');
+      setRows(reqs);setModels(mods);setPayments(pays);setUsers(usrs);setError('');
     }
     catch(e){setError(String(e));}
     finally{setLoading(false);}
@@ -72,6 +87,14 @@ export function ProductionDesk(){
     } catch (e) { setError(String(e)); }
     finally { setModelBusy(''); }
   }
+  async function handlePayment(kind: 'slot' | 'order', id: string, action: 'approve' | 'reject') {
+    setPayBusy(id);setError('');
+    try {
+      await api(`/production/payments/${kind}/${id}/${action}`, { method: 'POST' });
+      await refresh();
+    } catch (e) { setError(String(e)); }
+    finally { setPayBusy(''); }
+  }
   async function toggleUser(uid: string, approve: boolean) {
     setUserBusy(uid);setError('');
     try {
@@ -85,19 +108,46 @@ export function ProductionDesk(){
   const row=visible.find(r=>r.id===selected)||visible[0];
   const pendingCount = users.filter(u => !u.approved).length;
   const pendingModels = models.filter(m => m.status === 'model_requested').length;
+  const pendingPayments = payments.filter(p => p.pending).length;
   return <div className="production">
     <div className="prod-line"><div><div className="eyebrow">Admin Desk</div><h1>Production desk</h1></div>
       <div className="controls" style={{ margin: 0 }}>
         <div className="studio-tabs">
           <button type="button" className={`studio-tab ${deskTab === 'requests' ? 'active' : ''}`} onClick={() => setDeskTab('requests')}>Requests ({rows.length})</button>
           <button type="button" className={`studio-tab ${deskTab === 'models' ? 'active' : ''}`} onClick={() => setDeskTab('models')}>3D Models ({pendingModels} pending)</button>
+          <button type="button" className={`studio-tab ${deskTab === 'payments' ? 'active' : ''}`} onClick={() => setDeskTab('payments')}>Payments ({pendingPayments} pending)</button>
           <button type="button" className={`studio-tab ${deskTab === 'users' ? 'active' : ''}`} onClick={() => setDeskTab('users')}>Users ({pendingCount} pending)</button>
         </div>
         <button className="secondary" onClick={refresh}>Refresh</button>
       </div></div>
     {error&&<p role="alert">{error}</p>}
     {modelMsg&&<p className="hint" style={{ margin: '0 0 12px' }}>{modelMsg}</p>}
-    {deskTab === 'models' ? (
+    {deskTab === 'payments' ? (
+      <div className="card">
+        <h2>UPI Payment Approvals</h2>
+        {!payments.length ? <p>No UPI payments submitted yet.</p> : payments.map(p => (
+          <div key={`${p.kind}-${p.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '12px 0', borderTop: '1px solid var(--border)' }}>
+            <div>
+              <strong>{p.title} · ₹{p.amount_inr}</strong>{' '}
+              <span className="tier-pill">{p.pending ? 'Pending Approval' : p.status}</span>
+              <div className="hint" style={{ marginTop: 2 }}>
+                {p.user_name ? `${p.user_name} · ` : ''}{p.user_email} · UTR: <code>{p.utr}</code> · {new Date(p.updated_at).toLocaleString()}
+              </div>
+            </div>
+            {p.pending && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="secondary" disabled={payBusy === p.id} onClick={() => void handlePayment(p.kind, p.id, 'reject')}>
+                  Reject
+                </button>
+                <button className="primary" disabled={payBusy === p.id} onClick={() => void handlePayment(p.kind, p.id, 'approve')}>
+                  {payBusy === p.id ? 'Approving…' : 'Approve Payment'}
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    ) : deskTab === 'models' ? (
       <div className="card">
         <h2>3D Model Requests</h2>
         {!models.length ? <p>No 3D model requests yet.</p> : models.map(m => (

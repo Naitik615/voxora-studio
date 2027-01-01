@@ -14,6 +14,8 @@ export type ProductSlots = {
   available_slots: number;
   slot_price_inr: number;
   slot_price_paise: number;
+  pending_utr?: string | null;
+  upi_configured?: boolean;
   test_mode: boolean;
 };
 
