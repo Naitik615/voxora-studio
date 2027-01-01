@@ -10,7 +10,6 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from engines.model_3d.engine import apply_ai_edit, build_glb_from_views
 from engines.pixel_preview.engine import render_pixel_preview
 from engines.video_gen.engine import generate_video_package
 from gateway.core.config import setting
@@ -73,81 +72,12 @@ def health():
     return {
         "ok": True,
         "node": "mac_engine_server",
-        "engines": ["model_3d", "pixel_preview", "anim_2d", "video_gen"],
-        "model_3d_backend": "apple_realitykit",
+        "engines": ["pixel_preview", "anim_2d", "video_gen"],
+        "model_3d_backend": "admin_crafted",
         **local_capabilities(),
         "gpu_video_configured": bool(setting("GPU_URL") and setting("GPU_TOKEN")),
         "ai_generation_verified": False,
     }
-
-
-@app.post("/model_3d/build", dependencies=[Depends(require_token)])
-def api_build_3d(body: Build3DIn):
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        views = []
-        for i, v in enumerate(body.views):
-            p = root / f"view-{i:02d}.jpg"
-            p.write_bytes(base64.b64decode(v.data_base64, validate=True))
-            item: dict[str, Any] = {
-                "angle": v.angle,
-                "azimuth_deg": v.azimuth_deg,
-                "elevation_deg": v.elevation_deg,
-                "path": str(p),
-            }
-            if v.mask_base64:
-                mask = root / f"mask-{i:02d}.png"
-                mask.write_bytes(base64.b64decode(v.mask_base64, validate=True))
-                item["mask_path"] = str(mask)
-            else:
-                item["auto_mask"] = True
-            views.append(item)
-        out = root / "model.glb"
-        try:
-            info = build_glb_from_views(
-                views,
-                out,
-                product_name=body.product_name,
-                product_description=body.product_description,
-            )
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        return {"info": info, "glb_base64": base64.b64encode(out.read_bytes()).decode("ascii")}
-
-
-class MaskPoint(BaseModel):
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    label: Literal[0, 1]
-
-
-class SegmentIn(BaseModel):
-    data_base64: str
-    points: list[MaskPoint] = Field(min_length=1, max_length=64)
-
-
-@app.post("/model_3d/segment", dependencies=[Depends(require_token)])
-def api_segment(body: SegmentIn):
-    from engines.model_3d.segmentation import segment_photo
-    with tempfile.TemporaryDirectory() as tmp:
-        photo, mask = Path(tmp) / "photo.png", Path(tmp) / "mask.png"
-        try:
-            photo.write_bytes(base64.b64decode(body.data_base64, validate=True))
-            info = segment_photo(photo, [p.model_dump() for p in body.points], mask)
-        except (ValueError, OSError) as exc:
-            raise HTTPException(422, str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        return {"mask_base64": base64.b64encode(mask.read_bytes()).decode("ascii"), "info": info}
-
-
-@app.post("/model_3d/edit", dependencies=[Depends(require_token)])
-def api_edit_3d(body: Edit3DIn):
-    with tempfile.TemporaryDirectory() as tmp:
-        glb_path = Path(tmp) / "model.glb"
-        glb_path.write_bytes(base64.b64decode(body.glb_base64))
-        info = apply_ai_edit(glb_path, body.instruction)
-        return {"info": info, "glb_base64": base64.b64encode(glb_path.read_bytes()).decode("ascii")}
 
 
 @app.post("/pixel_preview/render", dependencies=[Depends(require_token)])
@@ -196,22 +126,6 @@ def api_video_gen(body: VideoGenIn):
         }
 
 
-from gateway.core.procedural_spec import ProceduralSpec
-
-
-@app.post('/model_3d/procedural', dependencies=[Depends(require_token)])
-def api_procedural(body: ProceduralSpec):
-    from engines.model_3d.procedural import generate_procedural
-    with tempfile.TemporaryDirectory() as tmp:
-        target = Path(tmp) / 'model.glb'
-        info = generate_procedural(body, target)
-        return {'info': info, 'glb_base64': base64.b64encode(target.read_bytes()).decode('ascii')}
-
-
-class ParametricIn(BaseModel):
-    spec: dict[str, Any]
-
-
 class Anim2DSceneIn(BaseModel):
     storyboard: dict[str, Any]
     product_name: str = ""
@@ -224,12 +138,3 @@ def api_anim_2d_scene(body: Anim2DSceneIn):
 
     frame = build_2d_animation_scene(body.storyboard, body.product_name, body.scene_index)
     return {"frame": frame}
-
-
-@app.post('/model_3d/parametric', dependencies=[Depends(require_token)])
-def api_parametric(body: ParametricIn):
-    from engines.model_3d.parametric import build_parametric_glb
-    with tempfile.TemporaryDirectory() as tmp:
-        target = Path(tmp) / 'model.glb'
-        info = build_parametric_glb(body.spec, target)
-        return {'info': info, 'glb_base64': base64.b64encode(target.read_bytes()).decode('ascii')}

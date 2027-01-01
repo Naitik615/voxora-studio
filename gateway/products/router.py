@@ -820,139 +820,6 @@ async def upload_capture_photo(
     return {"saved": saved, "captured_count": cnt[0] if cnt else 1, "builder": builder}
 
 
-@router.get("/products/{pid}/builder")
-def get_product_builder(pid: UUID, uid: UUID = Depends(current_user)):
-    from engines.storyboard_chat.product_builder import DEFAULT_SPEC
-
-    with db() as c:
-        prod = _require_product(c, pid, uid)
-        row = c.execute(
-            "SELECT history, spec, requested_shot, progress_pct FROM voxora_v2.product_builder_state WHERE product_id=%s",
-            (pid,),
-        ).fetchone()
-        has_model = c.execute("SELECT 1 FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone() is not None
-    if not row:
-        return {
-            "history": [
-                {
-                    "role": "assistant",
-                    "content": f"Ready to build **{prod[1]}**! Scan the QR code with your phone or upload the main front photo so I can identify the product and start building its 3D preview.",
-                }
-            ],
-            "spec": DEFAULT_SPEC,
-            "requested_shot": "Main front photo of the product",
-            "progress_pct": 0,
-            "has_model": has_model,
-        }
-    return {
-        "history": row[0],
-        "spec": row[1],
-        "requested_shot": row[2] or "",
-        "progress_pct": row[3],
-        "has_model": has_model,
-    }
-
-
-@router.post("/products/{pid}/builder/turn")
-async def post_product_builder_turn(
-    pid: UUID,
-    message: str = Form(""),
-    request_shot: str | None = Form(None),
-    file: UploadFile | None = File(None),
-    uid: UUID = Depends(current_user),
-):
-    with db() as c:
-        prod = _require_product(c, pid, uid)
-    raw = None
-    if file is not None:
-        raw = await file.read(25 * 1024 * 1024 + 1)
-        _save_photo(uid, pid, raw, file.filename or "photo.png", "other", None, None)
-    return _run_builder_update(uid, pid, prod[1], prod[2], image_bytes=raw, user_message=message, force_shot=request_shot)
-
-
-@router.post("/capture/{token}/analyze-coverage")
-def analyze_capture_coverage(token: str):
-    """Dynamic 2-3s periodic coverage analysis across captured frames."""
-    from engines.storyboard_chat.engine import analyze_scan_coverage
-
-    with db() as c:
-        row = c.execute(
-            """SELECT cs.product_id, p.name, p.description
-               FROM voxora_v2.capture_sessions cs
-               JOIN voxora_v2.products p ON p.id=cs.product_id
-               WHERE cs.token=%s AND cs.expires_at>now()""",
-            (token,),
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "Capture session expired.")
-        pid, prod_name, prod_desc = row
-        rows = c.execute(
-            """SELECT storage_key, angle, azimuth_deg, elevation_deg
-               FROM voxora_v2.product_photos
-               WHERE product_id=%s ORDER BY created_at""",
-            (pid,),
-        ).fetchall()
-
-    photos = [
-        {
-            "path": storage.get_path(r[0]),
-            "angle": r[1],
-            "azimuth_deg": r[2],
-            "elevation_deg": r[3],
-        }
-        for r in rows
-    ]
-    return analyze_scan_coverage(prod_name, prod_desc, photos)
-
-
-@router.post("/capture/{token}/complete")
-def complete_capture_session(token: str):
-    with db() as c:
-        row = c.execute(
-            "UPDATE voxora_v2.capture_sessions SET status='completed' WHERE token=%s AND expires_at>now() AND captured_count>=12 RETURNING product_id, captured_count",
-            (token,),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Capture session expired or fewer than 12 photos saved.")
-    return {"ok": True, "product_id": str(row[0]), "captured_count": row[1]}
-
-
-# --- Engine 1 (model_3d) & AI Product Analysis ---
-
-
-@router.post("/products/{pid}/analyze")
-def analyze_product(pid: UUID, uid: UUID = Depends(current_user)):
-    from engines.storyboard_chat.engine import analyze_product_photos
-
-    with db() as c:
-        prod = _require_product(c, pid, uid)
-        rows = c.execute(
-            "SELECT storage_key FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at LIMIT 4",
-            (pid,),
-        ).fetchall()
-    paths = [storage.get_path(r[0]) for r in rows]
-    profile = analyze_product_photos(prod[1], prod[2], paths)
-    with db() as c:
-        from psycopg.types.json import Jsonb
-
-        c.execute(
-            """INSERT INTO voxora_v2.product_profiles (product_id, details) VALUES (%s, %s)
-               ON CONFLICT (product_id) DO UPDATE SET details=excluded.details, updated_at=now()""",
-            (pid, Jsonb(profile)),
-        )
-    return profile
-
-
-@router.get("/products/{pid}/profile")
-def get_product_profile(pid: UUID, uid: UUID = Depends(current_user)):
-    with db() as c:
-        _require_product(c, pid, uid)
-        row = c.execute("SELECT details FROM voxora_v2.product_profiles WHERE product_id=%s", (pid,)).fetchone()
-    if not row:
-        raise HTTPException(404, "Analyze the product first.")
-    return row[0]
-
-
 @router.post("/products/{pid}/model/request")
 def request_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
@@ -967,96 +834,6 @@ def request_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     return {"status": "model_requested"}
 
 
-@router.post("/products/{pid}/model")
-def build_product_model(pid: UUID, uid: UUID = Depends(current_user), mode: Literal["scan", "isolated"] = "scan"):
-    from gateway.core.remote_engines import run_build_3d, run_isolated_3d
-
-    with db() as c:
-        prod = _require_product(c, pid, uid)
-        rows = c.execute(
-            """SELECT angle, azimuth_deg, elevation_deg, storage_key, mask_key, mask_approved
-               FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at""",
-            (pid,),
-        ).fetchall()
-    if mode == "isolated" and not 1 <= len(rows) <= 12:
-        raise HTTPException(409, "Use 1–12 photos of one piece or matching pair.")
-    if mode == "scan" and not 12 <= len(rows) <= 80:
-        raise HTTPException(409, "Use 12–80 overlapping photos for a product scan.")
-
-    views = [
-        {
-            "angle": r[0],
-            "azimuth_deg": r[1],
-            "elevation_deg": r[2],
-            "path": str(storage.get_path(r[3])),
-            **({"mask_path": str(storage.get_path(r[4]))} if (r[4] and r[5]) else {"auto_mask": True}),
-        }
-        for r in rows
-    ]
-    def _run(_job_id: UUID, _payload: dict) -> dict:
-        model_key = f"{uid}/products/{pid}/models/{_job_id}.glb"
-        out_path = storage.get_path(model_key)
-        if mode == "isolated":
-            info = run_isolated_3d(views, out_path)
-        else:
-            info = run_build_3d(views, out_path, product_name=prod[1], product_description=prod[2])
-        from psycopg.types.json import Jsonb
-
-        with db() as conn:
-            current = conn.execute(
-                "SELECT angle, azimuth_deg, elevation_deg, storage_key, mask_key, mask_approved FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at", (pid,)
-            ).fetchall()
-            if current != rows:
-                out_path.unlink(missing_ok=True)
-                raise ValueError("Photos or masks changed during reconstruction. Build again using the reviewed scan.")
-            conn.execute(
-                """INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
-                   VALUES (%s, %s, %s, %s)
-                   ON CONFLICT (product_id) DO UPDATE
-                   SET quality=excluded.quality, storage_key=excluded.storage_key,
-                       details=excluded.details, created_at=now()""",
-                (pid, info["quality"], model_key, Jsonb(info)),
-            )
-            conn.execute("UPDATE voxora_v2.products SET status='model_ready', confirmed=false WHERE id=%s", (pid,))
-        return info
-
-    job_id = jobs.enqueue("model_3d", pid, uid, {"view_count": len(views), "mode": mode}, _run)
-    return {"job_id": str(job_id), "state": "queued"}
-
-
-@router.get("/products/{pid}/model/status")
-def product_model_status(pid: UUID, uid: UUID = Depends(current_user)):
-    with db() as c:
-        _require_product(c, pid, uid)
-    return jobs.latest_job("model_3d", pid) or {"state": "none"}
-
-
-@router.post("/products/{pid}/model/edit")
-def edit_product_model(pid: UUID, body: ModelEditIn, uid: UUID = Depends(current_user)):
-    from gateway.core.remote_engines import run_edit_3d
-
-    with db() as c:
-        _require_product(c, pid, uid)
-        row = c.execute(
-            "SELECT storage_key, details FROM voxora_v2.product_models WHERE product_id=%s",
-            (pid,),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Build the 3D model first.")
-    if (row[1] or {}).get("method") == "procedural":
-        raise HTTPException(409, "Edit the template parameters and regenerate to preserve dimension provenance.")
-    glb_path = storage.get_path(row[0])
-    result = run_edit_3d(glb_path, body.instruction)
-    with db() as c:
-        from psycopg.types.json import Jsonb
-
-        c.execute(
-            "UPDATE voxora_v2.product_models SET details=%s, created_at=now() WHERE product_id=%s",
-            (Jsonb(result), pid),
-        )
-    return result
-
-
 @router.get("/products/{pid}/model")
 def get_product_model(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
@@ -1067,80 +844,19 @@ def get_product_model(pid: UUID, uid: UUID = Depends(current_user)):
             (pid, uid),
         ).fetchone()
     if not row:
-        raise HTTPException(404, "Model not built yet.")
+        raise HTTPException(404, "Model not ready yet.")
     return FileResponse(storage.get_path(row[0]), media_type="model/gltf-binary")
 
 
-class ModelApproval(BaseModel):
-    accepts_approximation: bool = False
-
-
 @router.post("/products/{pid}/confirm")
-def confirm_product(pid: UUID, uid: UUID = Depends(current_user), body: ModelApproval | None = None):
+def confirm_product(pid: UUID, uid: UUID = Depends(current_user)):
     with db() as c:
         product = _require_product(c, pid, uid)
-        model = c.execute("SELECT storage_key, details FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone()
+        model = c.execute("SELECT storage_key FROM voxora_v2.product_models WHERE product_id=%s", (pid,)).fetchone()
         if product[3] not in ("model_ready", "confirmed") or not model or not storage.exists(model[0]):
-            raise HTTPException(409, "Build and review a model before confirming the product.")
-        if (model[1] or {}).get('method') == 'procedural' and not (body and body.accepts_approximation):
-            raise HTTPException(409, 'Review the estimated dimensions and accept this procedural approximation before confirming.')
+            raise HTTPException(409, "Wait for your 3D model to be ready before confirming the product.")
         c.execute(
             "UPDATE voxora_v2.products SET confirmed=true, status='confirmed' WHERE id=%s",
             (pid,),
         )
     return {"confirmed": True}
-
-
-from gateway.core.procedural_spec import ProceduralSpec
-
-
-@router.get('/products/{pid}/model/details')
-def model_details(pid: UUID, uid: UUID = Depends(current_user)):
-    with db() as c:
-        _require_product(c, pid, uid)
-        row = c.execute('SELECT details FROM voxora_v2.product_models WHERE product_id=%s', (pid,)).fetchone()
-    return row[0] if row else {}
-
-
-@router.post('/products/{pid}/model/procedural')
-def build_procedural(pid: UUID, body: ProceduralSpec, uid: UUID = Depends(current_user)):
-    from gateway.core.remote_engines import run_procedural
-    from psycopg.types.json import Jsonb
-    with db() as c:
-        _require_product(c, pid, uid)
-        refs = c.execute('SELECT id FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY id', (pid,)).fetchall()
-    if not refs:
-        raise HTTPException(409, 'Upload reference photos before defining a template.')
-    specification = body.model_dump()
-
-    def run(job_id, _payload):
-        key = f'{uid}/products/{pid}/models/{job_id}.glb'
-        info = run_procedural(specification, storage.get_path(key))
-        info['reference_photo_ids'] = [str(row[0]) for row in refs]
-        with db() as c:
-            _require_product(c, pid, uid)
-            current = c.execute('SELECT id FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY id', (pid,)).fetchall()
-            if current != refs:
-                raise ValueError('Reference photos changed. Review your template and generate again.')
-            c.execute('''INSERT INTO voxora_v2.product_models (product_id, quality, storage_key, details)
-                VALUES (%s, 'assisted_template', %s, %s) ON CONFLICT (product_id) DO UPDATE
-                SET quality=excluded.quality, storage_key=excluded.storage_key, details=excluded.details, created_at=now()''', (pid, key, Jsonb(info)))
-            c.execute("UPDATE voxora_v2.products SET status='model_ready', confirmed=false WHERE id=%s", (pid,))
-        return info
-
-    job_id = jobs.enqueue('model_3d', pid, uid, {'method': 'procedural', 'specification': specification}, run)
-    return {'job_id': str(job_id), 'state': 'queued'}
-
-
-@router.post('/products/{pid}/model/procedural/propose')
-def propose_procedural(pid: UUID, uid: UUID = Depends(current_user)):
-    from gateway.products.procedural_advisor import propose_template
-    with db() as c:
-        product = _require_product(c, pid, uid)
-        photos = c.execute('SELECT storage_key FROM voxora_v2.product_photos WHERE product_id=%s ORDER BY created_at', (pid,)).fetchall()
-    if not photos:
-        raise HTTPException(409, 'Upload reference photos first.')
-    try:
-        return propose_template(product[1], product[2], [storage.get_path(row[0]) for row in photos])
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
