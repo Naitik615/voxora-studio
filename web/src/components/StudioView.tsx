@@ -694,7 +694,7 @@ export function StudioView({
                             </label>
                           ))}
                         </fieldset>
-                        <p className="hint">{story.quote.seconds}s · {story.quote.scene_count} scenes · 1080 × 1920 export at 30 fps {story.quote.test_mode ? '· Test mode' : ''}</p>
+                        <p className="hint">{story.quote.seconds}s · {story.quote.scene_count} scenes · 1080 × 1920 export at 30 fps</p>
                         {quoted ? (
                           <>
                             <label className="generation-consent">
@@ -744,16 +744,10 @@ export function StudioView({
                       <div style={{ marginTop: 12 }}>
                         <div className="controls" style={{ marginBottom: 10 }}>
                           <strong>Amount Due: ₹{((order.amount_paise || 0) / 100).toFixed(2)}</strong>
-                          {order.test_mode ? (
-                            <button className="secondary" onClick={() => orderAction('test-pay')}>
-                              Simulate Payment (Test Mode)
+                          {!orderUpi && !order.test_mode && (
+                            <button className="primary" disabled={busy} onClick={payLive}>
+                              Pay Securely with Razorpay
                             </button>
-                          ) : (
-                            !orderUpi && (
-                              <button className="primary" disabled={busy} onClick={payLive}>
-                                Pay Securely with Razorpay
-                              </button>
-                            )
                           )}
                         </div>
                         {orderUpi && (

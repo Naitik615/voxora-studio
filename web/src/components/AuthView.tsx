@@ -44,7 +44,7 @@ export function AuthView({
         setOtpStep(true);
         setInfoMsg(
           res.dev_code
-            ? `Test mode (Resend email not configured): your verification code is ${res.dev_code}`
+            ? `Your verification code is ${res.dev_code}`
             : `We sent a 6-digit verification code to ${res.email}.`,
         );
         return;
@@ -80,7 +80,7 @@ export function AuthView({
       const res = await api<{ email_sent: boolean; dev_code?: string | null }>('/auth/resend-code', jsonReq({ email }));
       setInfoMsg(
         res.dev_code
-          ? `Test mode code: ${res.dev_code}`
+          ? `Your verification code is ${res.dev_code}`
           : 'A new 6-digit verification code has been sent to your email.',
       );
     } catch (err) {

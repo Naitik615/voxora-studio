@@ -111,7 +111,7 @@ class UpiSubmitIn(BaseModel):
 
 def _slot_summary(c, uid: UUID) -> dict:
     row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s", (uid,)).fetchone()
-    slots = int(row[0] if row and row[0] is not None else 3)
+    slots = max(3, int(row[0] if row and row[0] is not None else 3))
     used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
     pending = c.execute(
         "SELECT payment_ref FROM voxora_v2.product_slot_orders WHERE user_id=%s AND state='pending_verification' ORDER BY created_at DESC LIMIT 1",
@@ -266,7 +266,7 @@ def create_product(body: ProductIn, uid: UUID = Depends(current_user)):
     pid = uuid4()
     with db() as c:
         row = c.execute("SELECT product_slots FROM voxora_v2.users WHERE id=%s FOR UPDATE", (uid,)).fetchone()
-        slots = int(row[0] if row and row[0] is not None else 3)
+        slots = max(3, int(row[0] if row and row[0] is not None else 3))
         used = int(c.execute("SELECT count(*) FROM voxora_v2.products WHERE user_id=%s", (uid,)).fetchone()[0])
         if used >= slots:
             raise HTTPException(

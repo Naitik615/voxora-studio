@@ -515,16 +515,10 @@ export function ProductsView({
               <button type="button" className="secondary" disabled={unlockBusy} onClick={() => setShowUnlock(false)}>
                 Close
               </button>
-              {slots?.test_mode ? (
-                <button className="secondary" disabled={unlockBusy} onClick={unlockWithTestPay}>
-                  {unlockBusy ? 'Unlocking…' : `Simulate ₹${slots?.slot_price_inr ?? 50} (Test)`}
+              {!upiQr && !slots?.pending_utr && !slots?.test_mode && (
+                <button className="primary" disabled={unlockBusy} onClick={unlockWithRazorpay}>
+                  {unlockBusy ? 'Opening Checkout…' : `Pay ₹${slots?.slot_price_inr ?? 50} with Razorpay`}
                 </button>
-              ) : (
-                !upiQr && !slots?.pending_utr && (
-                  <button className="primary" disabled={unlockBusy} onClick={unlockWithRazorpay}>
-                    {unlockBusy ? 'Opening Checkout…' : `Pay ₹${slots?.slot_price_inr ?? 50} with Razorpay`}
-                  </button>
-                )
               )}
             </div>
           </div>
